@@ -1,8 +1,10 @@
 # Home Board
 
-A shared family calendar and to-do board for an iPad that stays on a counter or wall. It is a static page: HTML, CSS, and JavaScript, with no build step. Events and lists are stored on the device.
+A shared family board for an iPad that stays on a counter or wall. It is a static page: HTML, CSS, and JavaScript, with no build step. Events, chores, meals, lists, recipes, and photos are stored on the device.
 
 Open it in Safari, then use Share → Add to Home Screen and launch it from that icon. Set Auto-Lock to Never if the screen should stay on. The page also tries the Wake Lock API when the browser has it.
+
+The bottom bar opens Calendar, Chores, Rewards, Meals, Lists, Recipes, Photos, and Settings. Calendar feeds are managed from Settings.
 
 ## Run it at home
 
@@ -31,11 +33,15 @@ Leave the token off only when you are on `127.0.0.1`. If you listen on `0.0.0.0`
 
 Installed pages are less likely to have their saved data removed. The data still lives only on that iPad. There is no account.
 
+## Weather
+
+Settings has a town or city and Fahrenheit or Celsius. Home Board looks the place up with Open-Meteo, which a static page can read without a secret key. The header shows the temperature and a simple icon next to the clock. If the iPad is offline, the last reading stays on screen, or the weather hides. A failed lookup does not invent a temperature.
+
 ## Google Calendar
 
-The browser cannot sign in to Google Calendar from this page. There is no server to hold an OAuth client secret, and Google's calendar host does not let a web page read the feed.
+The browser cannot sign in to the Google Calendar app from this page, and Google's calendar host does not let a web page read a feed. Safari sends the request, then hides the answer because the response has no `Access-Control-Allow-Origin` header.
 
-Use the secret iCal address:
+The working read-only copies are:
 
 1. On a computer, open [calendar.google.com](https://calendar.google.com).
 2. Click the gear, then Settings.
@@ -46,9 +52,11 @@ Use the secret iCal address:
 
 Treat that address like a password. Anyone who has it can read the calendar. The public calendar id is a different field and only works for a calendar you have already made public.
 
+Optional Google sign-in: if you create a Google Cloud OAuth client ID for this page's origin, paste it in Settings and tap Connect Google Calendar. Home Board then copies events with a browser token that lasts about an hour and stays in memory only. That is not the Calendar app on the iPad, it does not refresh by itself after the token expires, and it does not write events back. Leave the client ID empty unless you set that up. Do not put a client secret in this repository.
+
 ## Apple Calendar (iCloud)
 
-Private iCloud calendars use CalDAV and a password. This page cannot sign in to iCloud.
+Apple Calendar has no public web API. Private iCloud calendars use CalDAV and a password. Safari cannot call CalDAV, and iCloud calendar hosts do not send CORS headers a page can use.
 
 A **public** calendar can be subscribed to:
 
@@ -57,6 +65,12 @@ A **public** calendar can be subscribed to:
 3. The link usually starts with `webcal://`. Paste it as-is. Home Board rewrites `webcal://` and `webcals://` to `https://`.
 
 A public link is readable by anyone who has it.
+
+Home Board can also export its own events as an `.ics` file. Opening that file can add a copy to Apple Calendar. That is a one-way file, not a live sync.
+
+## Apple Notes
+
+Apple Notes has no public API. Home Board cannot read or sync Notes. Lists can be shared through the iPad share sheet, which may include Notes, or copied as text. A note can be pasted into a list, one item per line.
 
 ## What "sync" actually does
 
@@ -108,26 +122,36 @@ Then set the proxy prefix to `https://home.example.com/fetch?token=choose-a-secr
 
 ## Offline
 
-After a secure load, the service worker keeps the page, script, fonts, and icons. Calendar feeds are not cached by the worker. The last copy of a feed is in the device database and still shows when the network is down. The banner says when the iPad is offline.
+After a secure load, the service worker keeps the page, script, fonts, and icons. Calendar feeds and weather are not cached by the worker. The last copy of a feed is in the device database and still shows when the network is down. The banner says when the iPad is offline.
 
-Storage uses IndexedDB, then `localStorage` if IndexedDB is blocked.
+Storage uses IndexedDB, then `localStorage` if IndexedDB is blocked. Photos are stored as files in IndexedDB on the iPad.
 
-## People, events, and lists
+## People, events, chores, meals, and lists
 
-Each person has a muted color, used only as a bar on events: sage, terracotta, dusty blue, or honey. The rest of the board is cream with warm charcoal text. Filter the board with the person chips. An event can belong to more than one person. A feed calendar can also be assigned to one person; extra people on a single feed event are stored on the iPad.
+Each person has a muted color, used as a bar on events and as the top of chore and reward columns: sage, terracotta, dusty blue, or honey. The rest of the board is cream with warm charcoal text. Filter the calendar with the person chips. An event can belong to more than one person. A feed calendar can also be assigned to one person; extra people on a single feed event are stored on the iPad.
 
 Local events are added on the calendar named This iPad. Edit and delete change that copy only. Repeating local events are edited as the whole series.
 
-Lists such as Chores and Grocery support a person, a due date, and a daily, weekly, or monthly repeat. Checking a repeating item moves the due date forward and leaves it open. Checking a one-off item marks it done.
+Chores sit in a column per person. Checking a chore for a day awards its stars. The day circles show which days of the current week were completed. Rewards spend those stars. Redeeming shows a confirmation with Unredeem.
 
-The first launch is filled with a sample family so the board is not empty. It is labeled Sample family. Clear sample removes those people, events, and list items. Calendars you added stay.
+The meal plan is a week of Breakfast, Lunch, Dinner, and Dessert/Snack. A filled slot opens the recipe. Recipes live in their own library and can send ingredients to the grocery list.
 
-Settings can export a JSON backup. The file includes any secret calendar links. Keep it private. On iPadOS the download sometimes opens in a tab; use the share sheet to save it.
+Lists such as Grocery and To-Do sit side by side. A list can have optional groups, and each list has its own Add item field.
+
+Photos can be added from the iPad and shown in an idle display after a few quiet minutes.
+
+The first launch is filled with a sample family so the board is not empty. It is labeled Sample family. Dismiss hides that banner and keeps it hidden. Clear sample removes those people, events, chores, meals, recipes, and list items. Calendars you added stay. The Keep it on this iPad banner also stays dismissed after you hide it.
+
+Older saves keep their people, events, and lists. A list named Chores is copied onto the chores screen the first time a version 1 save is opened.
+
+Settings can export a JSON backup. The file includes any secret calendar links. Keep it private. Photos are stored separately and are not inside that JSON. On iPadOS the download sometimes opens in a tab; use the share sheet to save it.
 
 ## Limits of this version
 
 - Feeds are read-only. Nothing is written to Google or iCloud.
-- A private iCloud calendar cannot be subscribed to. It has to be a public link.
+- A private iCloud calendar cannot be subscribed to. It has to be a public link, an imported file, or the optional LAN proxy.
+- Google sign-in, if you add a client ID, is a short-lived browser token, not a native Calendar connection.
+- Apple Notes cannot be synced.
 - The repeat reader covers daily, weekly, monthly, and yearly rules, with interval, count, until, by-day (including "2nd Tuesday" and "last Friday"), by-month, by-month-day, and by-setpos. Exclusions and moved instances (`EXDATE`, `RDATE`, `RECURRENCE-ID`) are applied. Hourly repeats and a few less common parts are shown as a single event and labeled as simplified.
 - A timezone named in the file is applied when the file includes that zone's rules. An unknown zone uses the iPad's clock and is labeled. The fallback across a daylight-saving gap is approximate.
 - Local repeating events do not edit a single day.
@@ -141,7 +165,10 @@ Settings can export a JSON backup. The file includes any secret calendar links. 
 TZ=UTC node tests/ics.test.js
 TZ=America/Los_Angeles node tests/ics.test.js
 TZ=Pacific/Auckland node tests/ics.test.js
+node tests/model.test.js
 node --check js/app.js
+node --check js/db.js
+node --check js/model.js
 python3 -m py_compile tools/serve.py
 ```
 

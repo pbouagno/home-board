@@ -3,26 +3,31 @@
 (function () {
   "use strict";
 
+  var Model = window.HomeBoardModel;
   var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   var DAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var DAY_LETTER = ["S", "M", "T", "W", "T", "F", "S"];
   var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-  var PALETTE = ["#5E7C94", "#B5684C", "#5E7F66", "#9A7834", "#547089", "#4F7358", "#A85B42", "#8F6E2E"];
-  var OLD_PALETTE = {
-    "#8AA4B5": "#5E7C94",
-    "#C4A484": "#B5684C",
-    "#8FBFB2": "#5E7F66",
-    "#C49A9A": "#9A7834",
-    "#B0A4C4": "#547089",
-    "#A8B08A": "#4F7358",
-    "#C4B48A": "#8F6E2E",
-    "#9BB0C4": "#67849A"
-  };
+  var PALETTE = Model.PALETTE;
   var HOUR = 56;
-  var VIEWS = { day: 1, week: 1, month: 1, agenda: 1, tasks: 1 };
+  var SECTIONS = [
+    ["calendar", "Calendar"],
+    ["chores", "Chores"],
+    ["rewards", "Rewards"],
+    ["meals", "Meals"],
+    ["lists", "Lists"],
+    ["recipes", "Recipes"],
+    ["photos", "Photos"],
+    ["settings", "Settings"]
+  ];
+  var MEAL_LABEL = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner", snack: "Dessert/Snack" };
 
   var root = document.getElementById("app");
   var saveTimer = null;
   var flashToken = 0;
+  var weatherTimer = null;
+  var idleTimer = null;
+  var idleIndex = 0;
   var state = {
     data: null,
     now: new Date(),
@@ -32,16 +37,22 @@
     settingsDraft: null,
     newPersonName: "",
     newPersonColor: PALETTE[0],
-    quick: { title: "", personId: "", due: "", repeat: "" },
+    listDrafts: {},
     flash: "",
     editUrlId: "",
     paintKey: "",
     wakeLock: null,
     wakeMessage: "",
     online: true,
-    focusQuick: false,
     focusSheet: false,
-    revealId: ""
+    revealId: "",
+    weather: null,
+    photoUrls: {},
+    idleOn: false,
+    lastActive: Date.now(),
+    googleToken: "",
+    googleTokenExp: 0,
+    googleStatus: ""
   };
 
   function esc(s) {
@@ -57,13 +68,8 @@
     return n.length < 2 ? "0" + n : n;
   }
 
-  function uid(prefix) {
-    return (prefix || "id") + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-  }
-
-  function ymd(d) {
-    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-  }
+  function uid(prefix) { return Model.uid(prefix); }
+  function ymd(d) { return Model.ymd(d); }
 
   function parseYMD(s) {
     var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || "");
@@ -77,9 +83,7 @@
     return new Date(p.y, p.m - 1, p.d);
   }
 
-  function addDays(d, n) {
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
-  }
+  function addDays(d, n) { return Model.addDays(d, n); }
 
   function addMonths(d, n) {
     var day = d.getDate();
@@ -89,12 +93,7 @@
     return next;
   }
 
-  function startOfWeek(d, weekStart) {
-    var copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-    var delta = (copy.getDay() - weekStart + 7) % 7;
-    copy.setDate(copy.getDate() - delta);
-    return copy;
-  }
+  function startOfWeek(d, weekStart) { return Model.startOfWeek(d, weekStart); }
 
   function daysBetween(a, b) {
     var ua = Date.UTC(a.y, a.m - 1, a.d);
@@ -103,6 +102,7 @@
   }
 
   function prefs() { return state.data.settings; }
+  function section() { return prefs().section || "calendar"; }
 
   function anchorDate() {
     return parseDate(state.anchor) || new Date();
@@ -206,9 +206,43 @@
     return null;
   }
 
-  function safeColor(c) {
-    return /^#[0-9A-Fa-f]{6}$/.test(c || "") ? c : PALETTE[0];
+  function choreById(id) {
+    var i, list = state.data.chores;
+    for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
   }
+
+  function rewardById(id) {
+    var i, list = state.data.rewards;
+    for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function recipeById(id) {
+    var i, list = state.data.recipes;
+    for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function mealById(id) {
+    var i, list = state.data.meals;
+    for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function photoById(id) {
+    var i, list = state.data.photos;
+    for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function redemptionById(id) {
+    var i, list = state.data.redemptions;
+    for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function safeColor(c) { return Model.safeColor(c); }
 
   function peopleOf(ev) {
     var cal, extra;
@@ -242,241 +276,14 @@
       cal = state.data.calendars[i];
       if (cal.source === "local" && !cal.isDemo) return cal.id;
     }
-    return ensureLocal(state.data);
+    return Model.ensureLocal(state.data);
   }
 
-  function makePerson(name, color, isDemo) {
-    return { id: uid("person"), name: name, color: safeColor(color), isDemo: !!isDemo };
-  }
+  function makeCalendar(name, source, isDemo) { return Model.makeCalendar(name, source, isDemo); }
+  function makeList(name, isDemo) { return Model.makeList(name, isDemo); }
+  function makePerson(name, color, isDemo) { return Model.makePerson(name, color, isDemo); }
 
-  function makeCalendar(name, source, isDemo) {
-    return {
-      id: uid("cal"),
-      name: name,
-      personId: "",
-      enabled: true,
-      source: source,
-      url: "",
-      isDemo: !!isDemo,
-      lastFetched: 0,
-      lastError: "",
-      lastErrorDetail: "",
-      lastStatus: "",
-      eventCount: 0,
-      unresolvedTz: false
-    };
-  }
-
-  function makeList(name, isDemo) {
-    return { id: uid("list"), name: name, isDemo: !!isDemo };
-  }
-
-  function ensureLocal(data) {
-    var i;
-    for (i = 0; i < data.calendars.length; i++) {
-      if (data.calendars[i].source === "local" && !data.calendars[i].isDemo) return data.calendars[i].id;
-    }
-    var cal = makeCalendar("This iPad", "local", false);
-    data.calendars.unshift(cal);
-    return cal.id;
-  }
-
-  function compactDate(d) {
-    return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
-  }
-
-  function seed() {
-    var today = new Date();
-    var sun = startOfWeek(today, 0);
-    var mon = addDays(sun, 1);
-    var tue = addDays(sun, 2);
-    var fri = addDays(sun, 5);
-    var sat = addDays(sun, 6);
-    var nextMon = addDays(sun, 8);
-    var people = [
-      makePerson("Paul", "#5E7C94", true),
-      makePerson("Alex", "#B5684C", true),
-      makePerson("Sam", "#5E7F66", true),
-      makePerson("Jordan", "#9A7834", true)
-    ];
-    function pid(name) {
-      var i;
-      for (i = 0; i < people.length; i++) if (people[i].name === name) return people[i].id;
-      return "";
-    }
-    var allIds = people.map(function (p) { return p.id; });
-    var local = makeCalendar("This iPad", "local", false);
-    var sample = makeCalendar("Sample family", "local", true);
-    sample.lastStatus = "Sample events stored on this iPad. They are not from Google or iCloud.";
-    var icsText = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Home Board//Demo//EN",
-      "X-WR-CALNAME:Sample family",
-      "BEGIN:VEVENT",
-      "UID:demo-school@homeboard",
-      "SUMMARY:School run",
-      "LOCATION:Driveway",
-      "DESCRIPTION:Drop-off and pickup window.",
-      "DTSTART:" + compactDate(mon) + "T074500",
-      "DTEND:" + compactDate(mon) + "T081500",
-      "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
-      "END:VEVENT",
-      "BEGIN:VEVENT",
-      "UID:demo-soccer@homeboard",
-      "SUMMARY:Soccer practice",
-      "LOCATION:Field",
-      "DTSTART:" + compactDate(tue) + "T163000",
-      "DTEND:" + compactDate(tue) + "T174500",
-      "RRULE:FREQ=WEEKLY;BYDAY=TU,TH",
-      "END:VEVENT",
-      "BEGIN:VEVENT",
-      "UID:demo-piano@homeboard",
-      "SUMMARY:Piano",
-      "LOCATION:Living room",
-      "DTSTART:" + compactDate(mon) + "T153000",
-      "DTEND:" + compactDate(mon) + "T161500",
-      "RRULE:FREQ=WEEKLY;BYDAY=MO",
-      "END:VEVENT",
-      "BEGIN:VEVENT",
-      "UID:demo-dinner@homeboard",
-      "SUMMARY:Family dinner",
-      "LOCATION:Kitchen",
-      "DTSTART:" + compactDate(sun) + "T180000",
-      "DTEND:" + compactDate(sun) + "T193000",
-      "RRULE:FREQ=WEEKLY;BYDAY=SU",
-      "END:VEVENT",
-      "BEGIN:VEVENT",
-      "UID:demo-dentist@homeboard",
-      "SUMMARY:Dentist",
-      "LOCATION:Clinic",
-      "DTSTART:" + compactDate(fri) + "T140000",
-      "DTEND:" + compactDate(fri) + "T150000",
-      "END:VEVENT",
-      "BEGIN:VEVENT",
-      "UID:demo-park@homeboard",
-      "SUMMARY:Park",
-      "LOCATION:River park",
-      "DTSTART:" + compactDate(sat) + "T100000",
-      "DTEND:" + compactDate(sat) + "T120000",
-      "END:VEVENT",
-      "BEGIN:VEVENT",
-      "UID:demo-grandma@homeboard",
-      "SUMMARY:At grandma's",
-      "LOCATION:Grandma's house",
-      "DTSTART;VALUE=DATE:" + compactDate(sat),
-      "DTEND;VALUE=DATE:" + compactDate(nextMon),
-      "END:VEVENT",
-      "BEGIN:VEVENT",
-      "UID:demo-library@homeboard",
-      "SUMMARY:Library books",
-      "LOCATION:Library",
-      "DTSTART:" + compactDate(today) + "T190000",
-      "DTEND:" + compactDate(today) + "T200000",
-      "END:VEVENT",
-      "END:VCALENDAR"
-    ].join("\r\n");
-    var parsed = window.HomeBoardICS.parseICS(icsText);
-    var assign = {
-      "demo-school@homeboard": [pid("Paul"), pid("Alex")],
-      "demo-soccer@homeboard": [pid("Sam")],
-      "demo-piano@homeboard": [pid("Jordan")],
-      "demo-dinner@homeboard": allIds,
-      "demo-dentist@homeboard": [pid("Jordan")],
-      "demo-park@homeboard": [pid("Paul"), pid("Sam")],
-      "demo-grandma@homeboard": allIds,
-      "demo-library@homeboard": [pid("Alex")]
-    };
-    var events = parsed.events.map(function (ev) {
-      ev.id = uid("event");
-      ev.calendarId = sample.id;
-      ev.source = "local";
-      ev.isDemo = true;
-      ev.peopleIds = assign[ev.uid] || [];
-      return ev;
-    });
-    sample.eventCount = events.length;
-    var chores = makeList("Chores", true);
-    var grocery = makeList("Grocery", true);
-    var thursday = ymd(addDays(sun, 4));
-    var yesterday = ymd(addDays(today, -1));
-    var todos = [
-      { id: uid("todo"), listId: chores.id, title: "Take out trash", notes: "", done: false, personId: pid("Paul"), due: thursday, repeat: "weekly", isDemo: true },
-      { id: uid("todo"), listId: chores.id, title: "Dishes", notes: "", done: false, personId: pid("Alex"), due: ymd(today), repeat: "daily", isDemo: true },
-      { id: uid("todo"), listId: chores.id, title: "Feed the cat", notes: "", done: false, personId: pid("Sam"), due: yesterday, repeat: "daily", isDemo: true },
-      { id: uid("todo"), listId: chores.id, title: "Pack lunches", notes: "", done: false, personId: pid("Jordan"), due: ymd(today), repeat: "daily", isDemo: true },
-      { id: uid("todo"), listId: grocery.id, title: "Milk", notes: "", done: false, personId: "", due: "", repeat: "", isDemo: true },
-      { id: uid("todo"), listId: grocery.id, title: "Eggs", notes: "", done: false, personId: "", due: "", repeat: "", isDemo: true },
-      { id: uid("todo"), listId: grocery.id, title: "Sourdough", notes: "", done: false, personId: "", due: "", repeat: "", isDemo: true },
-      { id: uid("todo"), listId: grocery.id, title: "Apples", notes: "", done: false, personId: "", due: "", repeat: "", isDemo: true },
-      { id: uid("todo"), listId: grocery.id, title: "Oat milk", notes: "", done: false, personId: "", due: "", repeat: "", isDemo: true },
-      { id: uid("todo"), listId: grocery.id, title: "Coffee", notes: "", done: true, personId: "", due: "", repeat: "", isDemo: true }
-    ];
-    return {
-      version: 1,
-      people: people,
-      calendars: [local, sample],
-      events: events,
-      zones: parsed.zones || {},
-      overlays: {},
-      lists: [chores, grocery],
-      todos: todos,
-      settings: {
-        view: "week",
-        weekStart: 0,
-        personFilter: "all",
-        activeListId: chores.id,
-        refreshMinutes: 15,
-        proxyPrefix: "",
-        showSeconds: true,
-        installDismissed: false
-      }
-    };
-  }
-
-  function normalizeData(data) {
-    data.version = 1;
-    data.people = data.people || [];
-    data.people.forEach(function (person) {
-      var mapped = OLD_PALETTE[String(person.color || "").toUpperCase()];
-      if (mapped) person.color = mapped;
-    });
-    data.calendars = data.calendars || [];
-    data.events = data.events || [];
-    data.lists = data.lists || [];
-    data.todos = data.todos || [];
-    data.zones = data.zones || {};
-    data.overlays = data.overlays || {};
-    data.settings = data.settings || {};
-    var s = data.settings;
-    if (!VIEWS[s.view]) s.view = "week";
-    if (s.weekStart !== 0 && s.weekStart !== 1) s.weekStart = 0;
-    if (!s.personFilter) s.personFilter = "all";
-    if (!s.refreshMinutes) s.refreshMinutes = 15;
-    if (s.proxyPrefix == null) s.proxyPrefix = "";
-    if (s.showSeconds == null) s.showSeconds = true;
-    if (s.installDismissed == null) s.installDismissed = false;
-    ensureLocal(data);
-    if (!data.lists.length) {
-      data.lists.push(makeList("Chores", false), makeList("Grocery", false));
-    }
-    if (!s.activeListId || !listByIdFrom(data, s.activeListId)) s.activeListId = data.lists[0].id;
-    return data;
-  }
-
-  function listByIdFrom(data, id) {
-    var i;
-    for (i = 0; i < data.lists.length; i++) if (data.lists[i].id === id) return data.lists[i];
-    return null;
-  }
-
-  function hasDemo() {
-    var i;
-    for (i = 0; i < state.data.people.length; i++) if (state.data.people[i].isDemo) return true;
-    for (i = 0; i < state.data.events.length; i++) if (state.data.events[i].isDemo) return true;
-    for (i = 0; i < state.data.todos.length; i++) if (state.data.todos[i].isDemo) return true;
-    return false;
-  }
+  function hasDemo() { return Model.hasDemo(state.data); }
 
   function rangeBetween(start, end) {
     return { startDate: ymd(start), endDate: ymd(end), startUtc: start.getTime(), endUtc: end.getTime() };
@@ -677,14 +484,37 @@
     }
   }
 
+  function weatherIcon(kind) {
+    var common = ' viewBox="0 0 24 24" fill="none" stroke="#3C342C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+    if (kind === "sun") return "<svg" + common + '><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>';
+    if (kind === "partly") return "<svg" + common + '><circle cx="8" cy="9" r="3"></circle><path d="M8 3v1.5M3.5 9H5M4.8 5.2l1 1"></path><path d="M8 18h9a3.5 3.5 0 0 0 0-7 5 5 0 0 0-9.5 1.5A3 3 0 0 0 8 18z"></path></svg>';
+    if (kind === "rain") return "<svg" + common + '><path d="M7 16h10a3.5 3.5 0 0 0 0-7 5 5 0 0 0-9.6 1.6A3 3 0 0 0 7 16z"></path><path d="M8 19v2M12 19v2M16 19v2"></path></svg>';
+    if (kind === "snow") return "<svg" + common + '><path d="M7 15h10a3.5 3.5 0 0 0 0-7 5 5 0 0 0-9.6 1.6A3 3 0 0 0 7 15z"></path><path d="M8 19h.01M12 20h.01M16 19h.01"></path></svg>';
+    if (kind === "storm") return "<svg" + common + '><path d="M7 14h10a3.5 3.5 0 0 0 0-7 5 5 0 0 0-9.6 1.6A3 3 0 0 0 7 14z"></path><path d="M13 14l-3 5h3l-2 4"></path></svg>';
+    if (kind === "fog") return "<svg" + common + '><path d="M4 10h16M6 14h12M5 18h14"></path></svg>';
+    return "<svg" + common + '><path d="M7 17h10a3.5 3.5 0 0 0 0-7 5 5 0 0 0-9.6 1.6A3 3 0 0 0 7 17z"></path></svg>';
+  }
+
+  function navIcon(name) {
+    var common = ' viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+    if (name === "calendar") return "<svg" + common + '><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M3 10h18M8 3v4M16 3v4"></path></svg>';
+    if (name === "chores") return "<svg" + common + '><path d="M9 6h11M9 12h11M9 18h11"></path><path d="M4 6l1.2 1.2L7.5 5M4 12l1.2 1.2L7.5 11M4 18l1.2 1.2L7.5 17"></path></svg>';
+    if (name === "rewards") return "<svg" + common + '><path d="M12 3l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 15.9 7.2 18l.9-5.4L4.2 8.7l5.4-.8z"></path></svg>';
+    if (name === "meals") return "<svg" + common + '><path d="M4 11h16v2a6 6 0 0 1-6 6h-4a6 6 0 0 1-6-6v-2z"></path><path d="M8 11V6M12 11V4M16 11V7"></path></svg>';
+    if (name === "lists") return "<svg" + common + '><path d="M8 6h13M8 12h13M8 18h13"></path><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"></path></svg>';
+    if (name === "recipes") return "<svg" + common + '><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 0-3 3V4z"></path><path d="M8 8h8M8 12h8"></path></svg>';
+    if (name === "photos") return "<svg" + common + '><rect x="3" y="5" width="18" height="14" rx="2"></rect><circle cx="9" cy="10" r="1.6"></circle><path d="M21 16l-5-5-8 8"></path></svg>';
+    return "<svg" + common + '><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>';
+  }
+
   function renderNotes() {
     var html = "";
     var problems = state.data.calendars.filter(function (c) { return c.lastError; }).length;
     if (!state.online) {
-      html += '<div class="note"><p><span class="label">Offline</span>Showing the calendars and lists saved on this iPad. Feeds will not update until the network is back.</p></div>';
+      html += '<div class="note"><p><span class="label">Offline</span>Showing the board saved on this iPad. Feeds and weather will not update until the network is back.</p></div>';
     }
-    if (hasDemo()) {
-      html += '<div class="note"><p><span class="label">Sample family</span>Example people, events, and lists, stored only on this iPad. Clear them before you use the board for real.</p><button type="button" class="btn" data-action="confirm-clear-demo">Clear sample</button></div>';
+    if (hasDemo() && !prefs().sampleDismissed) {
+      html += '<div class="note"><p><span class="label">Sample family</span>Example people, events, and lists, stored only on this iPad. Clear them before you use the board for real.</p><button type="button" class="btn" data-action="dismiss-sample">Dismiss</button><button type="button" class="btn" data-action="confirm-clear-demo">Clear sample</button></div>';
     }
     if (!prefs().installDismissed && !standalone()) {
       html += '<div class="note"><p><span class="label">Keep it on this iPad</span>In Safari, tap Share, then Add to Home Screen, and open that icon. Safari may delete data for sites that were not installed.</p><button type="button" class="btn" data-action="dismiss-install">Dismiss</button></div>';
@@ -699,30 +529,16 @@
     var clock = formatClock(state.now);
     var todayStart = new Date(state.now.getFullYear(), state.now.getMonth(), state.now.getDate());
     var todayItems = collect(rangeBetween(todayStart, addDays(todayStart, 1)));
-    var views = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["agenda", "Agenda"], ["tasks", "Tasks"]];
-    var html = '<header class="topbar"><div class="brand"><h1>Home Board</h1><p>Family calendar</p></div><nav class="viewrow" aria-label="Views">';
-    views.forEach(function (item) {
-      var on = prefs().view === item[0] ? " on" : "";
-      html += '<button type="button" class="btn' + on + '" data-action="set-view" data-view="' + item[0] + '" aria-pressed="' + (on ? "true" : "false") + '">' + item[1] + "</button>";
-    });
-    html += '</nav><div class="clockbox"><div><span id="clock-time" class="clock-time">' + esc(clock.core) + '</span><span id="clock-suffix" class="clock-suffix">' + esc(clock.ap) + '</span></div>';
-    html += '<div id="clock-date" class="clock-date">' + esc(DAYS[state.now.getDay()] + " " + state.now.getDate() + " " + MONTHS[state.now.getMonth()]) + "</div>";
-    html += '<div id="next-pill" class="next-pill">' + esc(nextPill(todayItems)) + "</div></div></header>";
-    html += '<div class="toolrow">';
-    if (prefs().view !== "tasks") {
-      html += '<div class="stepper"><button type="button" class="btn" data-action="prev">Prev</button><button type="button" class="btn" data-action="jump-today">Today</button><button type="button" class="btn" data-action="next">Next</button><span class="range-label">' + esc(rangeText()) + "</span></div>";
-    } else {
-      html += '<div class="stepper"><span class="range-label">Shared lists</span></div>';
+    var weather = state.weather || prefs().weatherCache;
+    var html = '<header class="topbar"><div class="brand"><h1>' + esc(prefs().familyName || "Home Board") + "</h1>";
+    html += "<p>" + esc(section() === "calendar" ? "Family calendar" : SECTIONS.filter(function (s) { return s[0] === section(); })[0][1]) + "</p></div>";
+    if (weather && weather.temp != null) {
+      html += '<div class="weather" title="' + esc(weather.label || "") + '">' + weatherIcon(weather.icon) + "<span>" + esc(String(Math.round(weather.temp))) + "°</span></div>";
     }
-    var addLabel = prefs().view === "tasks" ? "Add task" : "Add event";
-    html += '<div class="actions"><button type="button" class="btn white" data-action="add-current">' + addLabel + '</button><button type="button" class="btn" data-action="open-calendars">Calendars</button><button type="button" class="btn" data-action="open-settings">Settings</button></div></div>';
-    html += '<div class="chiprow" role="toolbar" aria-label="People">';
-    html += chip("all", "All", prefs().personFilter === "all", "");
-    state.data.people.forEach(function (p) {
-      html += chip(p.id, p.name, prefs().personFilter === p.id, p.color);
-    });
-    if (!state.data.people.length) html += '<span class="today-empty">Add people in Settings.</span>';
-    html += "</div>";
+    html += '<div class="clockbox"><div><span id="clock-time" class="clock-time">' + esc(clock.core) + '</span><span id="clock-suffix" class="clock-suffix">' + esc(clock.ap) + "</span></div>";
+    html += '<div id="clock-date" class="clock-date">' + esc(DAYS[state.now.getDay()] + " " + state.now.getDate() + " " + MONTHS[state.now.getMonth()]) + "</div>";
+    if (section() === "calendar") html += '<div id="next-pill" class="next-pill">' + esc(nextPill(todayItems)) + "</div>";
+    html += "</div></header>";
     html += '<div class="flash" aria-live="polite">' + esc(state.flash) + "</div>";
     return html;
   }
@@ -732,11 +548,30 @@
       (color ? '<i class="swatch" style="background:' + safeColor(color) + '"></i>' : "") + esc(label) + "</button>";
   }
 
+  function renderCalendarBar() {
+    var views = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["agenda", "Agenda"]];
+    var html = '<div class="compact-row" role="toolbar" aria-label="Calendar controls">';
+    views.forEach(function (item) {
+      var on = prefs().view === item[0] ? " on" : "";
+      html += '<button type="button" class="btn' + on + '" data-action="set-view" data-view="' + item[0] + '">' + item[1] + "</button>";
+    });
+    html += '<button type="button" class="btn" data-action="prev">Prev</button><button type="button" class="btn" data-action="jump-today">Today</button><button type="button" class="btn" data-action="next">Next</button>';
+    html += '<span class="range-label">' + esc(rangeText()) + "</span>";
+    html += chip("all", "All", prefs().personFilter === "all", "");
+    state.data.people.forEach(function (p) {
+      html += chip(p.id, p.name, prefs().personFilter === p.id, p.color);
+    });
+    html += '<span class="compact-spacer"></span>';
+    html += '<button type="button" class="btn" data-action="toggle-today">' + (prefs().todayHidden ? "Show today" : "Hide today") + "</button>";
+    html += '<button type="button" class="btn white" data-action="add-current">Add event</button></div>';
+    return html;
+  }
+
   function renderToday() {
     var start = new Date(state.now.getFullYear(), state.now.getMonth(), state.now.getDate());
     var items = collect(rangeBetween(start, addDays(start, 1))).slice(0, 8);
     var todos = openTodos().filter(function (t) {
-      return t.due && t.due <= ymd(state.now);
+      return t.due && t.due <= ymd(state.now) && matchesPerson(t.personId ? [t.personId] : []);
     }).slice(0, 6);
     var html = '<h2>Today</h2><div class="today-scroller">';
     if (!items.length) html += '<p class="today-empty">Nothing scheduled today.</p>';
@@ -747,7 +582,7 @@
         barsHtml(inst.peopleIds) + '<span class="t">' + esc(inst.summary) + '</span><span class="m">' + esc(when + (who ? " · " + who : "")) + "</span></button>";
     });
     html += '</div><h2>Due</h2><div class="today-scroller">';
-    if (!todos.length) html += '<p class="today-empty">No chores due today.</p>';
+    if (!todos.length) html += '<p class="today-empty">Nothing due today.</p>';
     todos.forEach(function (todo) {
       html += '<button type="button" class="today-card" data-action="edit-todo" data-id="' + esc(todo.id) + '"><span class="t">' + esc(todo.title) + '</span><span class="m">' + esc(todoMeta(todo)) + "</span></button>";
     });
@@ -795,7 +630,7 @@
         var box = eventStyle(item.ev, day, item.lane, item.lanes);
         var who = personNames(item.ev.peopleIds);
         html += '<button type="button" class="event-block' + (box.tall ? " tall" : "") + '" style="top:' + box.top + ";height:" + box.height + ";left:" + box.left + ";width:" + box.width + '" data-action="open-event" data-id="' + esc(item.ev.eventId) + '" data-wall="' + esc(item.ev.wall) + '">' +
-          barsHtml(item.ev.peopleIds) + '<span class="t">' + esc(item.ev.summary) + '</span>' +
+          barsHtml(item.ev.peopleIds) + '<span class="t">' + esc(item.ev.summary) + "</span>" +
           (box.tall ? '<span class="m">' + esc(formatTime(new Date(item.ev.startUtc)) + (who ? " · " + who : "")) + "</span>" : "") + "</button>";
       });
       html += "</div>";
@@ -854,7 +689,7 @@
           var meta = personNames(inst.peopleIds);
           if (inst.location) meta = meta ? meta + " · " + inst.location : inst.location;
           html += '<button type="button" class="agenda-row" data-action="open-event" data-id="' + esc(inst.eventId) + '" data-wall="' + esc(inst.wall) + '">' +
-            barsHtml(inst.peopleIds) + '<span class="when">' + esc(when) + '</span><span class="what"><span class="t">' + esc(inst.summary) + '</span>' +
+            barsHtml(inst.peopleIds) + '<span class="when">' + esc(when) + '</span><span class="what"><span class="t">' + esc(inst.summary) + "</span>" +
             (meta ? '<span class="m">' + esc(meta) + "</span>" : "") + "</span></button>";
         });
       }
@@ -883,41 +718,6 @@
     return bits.join(" · ");
   }
 
-  function renderTasks() {
-    var active = prefs().activeListId;
-    var html = '<div class="tasks" data-scroll><div class="list-tabs">';
-    state.data.lists.forEach(function (list) {
-      html += '<button type="button" class="list-tab' + (list.id === active ? " on" : "") + '" data-action="set-list" data-id="' + esc(list.id) + '">' + esc(list.name) + "</button>";
-    });
-    html += '</div><form id="quick-add" class="quick" data-action="quick-add">';
-    html += '<input id="quick-title" name="title" type="text" maxlength="140" placeholder="Add an item" aria-label="New item" value="' + esc(state.quick.title) + '">';
-    html += '<button class="btn white" type="submit">Add</button><div class="quick-meta">';
-    html += '<div class="field">' + selectHtml("quick-person", "person", state.quick.personId, personOptions("Anyone"), "quick-field") + "</div>";
-    html += '<div class="field"><input id="quick-due" class="quick-field" name="due" type="date" aria-label="Due date" value="' + esc(state.quick.due) + '"></div>';
-    html += '<div class="field">' + selectHtml("quick-repeat", "repeat", state.quick.repeat, [
-      { value: "", label: "Does not repeat" },
-      { value: "daily", label: "Daily" },
-      { value: "weekly", label: "Weekly" },
-      { value: "monthly", label: "Monthly" }
-    ], "quick-field") + "</div></div></form>";
-    var items = state.data.todos.filter(function (t) {
-      return t.listId === active && matchesPerson(t.personId ? [t.personId] : []);
-    }).sort(function (a, b) {
-      return todoRank(a) < todoRank(b) ? -1 : 1;
-    });
-    if (!items.length) html += '<div class="empty"><h2>List is clear</h2><p>Add the next thing above. It stays on this iPad with the calendar.</p></div>';
-    items.forEach(function (todo) {
-      html += '<div class="todo' + (todo.done ? " is-done" : "") + '">';
-      html += '<button type="button" class="check' + (todo.done ? " is-on" : "") + '" data-action="toggle-todo" data-id="' + esc(todo.id) + '" aria-pressed="' + (todo.done ? "true" : "false") + '" aria-label="' + esc((todo.done ? "Reopen " : "Check ") + todo.title) + '"><span class="box"></span></button>';
-      html += '<button type="button" class="todo-main" data-action="edit-todo" data-id="' + esc(todo.id) + '"><span class="t">' + esc(todo.title) + '</span><span class="m">' + esc(todoMeta(todo) || "No due date") + "</span></button></div>";
-    });
-    var done = items.some(function (t) { return t.done && !t.repeat; });
-    if (done) html += '<button type="button" class="btn" data-action="clear-checked">Clear checked</button>';
-    if (state.data.lists.length > 1) html += '<button type="button" class="btn" data-action="confirm-delete-list" data-id="' + esc(active) + '">Delete list</button>';
-    html += '<form class="inline-form" data-action="add-list"><input name="name" type="text" maxlength="40" placeholder="New list" aria-label="New list name"><button class="btn" type="submit">Add list</button></form></div>';
-    return html;
-  }
-
   function todoRank(todo) {
     var due = todo.due || "9999-99-99";
     if (todo.done) return "2-" + due + todo.title;
@@ -925,10 +725,166 @@
     return "1-" + due + todo.title;
   }
 
-  function renderView() {
+  function weekDays() {
+    var start = startOfWeek(state.now, prefs().weekStart);
+    var days = [];
+    var i;
+    for (i = 0; i < 7; i++) days.push(addDays(start, i));
+    return days;
+  }
+
+  function renderChores() {
+    var days = weekDays();
+    var html = '<div class="compact-row"><button type="button" class="btn white" data-action="add-chore">Add chore</button></div>';
+    html += '<div class="columns">';
+    if (!state.data.people.length) html += '<div class="empty"><h2>Add people first</h2><p>Chores are grouped by person. Add people in Settings.</p></div>';
+    state.data.people.forEach(function (person) {
+      var chores = state.data.chores.filter(function (c) { return c.personId === person.id; });
+      html += '<section class="person-col" style="--person:' + safeColor(person.color) + '"><div class="col-head"><h2>' + esc(person.name) + '</h2><div class="meta">' + chores.length + " chore" + (chores.length === 1 ? "" : "s") + " · " + (person.stars || 0) + ((person.stars || 0) === 1 ? " star" : " stars") + "</div></div><div class=\"col-body\">";
+      if (!chores.length) html += '<p class="today-empty">No chores yet.</p>';
+      chores.forEach(function (chore) {
+        var todayKey = ymd(state.now);
+        var doneToday = !!chore.completions[todayKey];
+        html += '<article class="chore-card' + (doneToday ? " is-done" : "") + '"><button type="button" class="todo-main" data-action="edit-chore" data-id="' + esc(chore.id) + '"><span class="t">' + esc(chore.title) + '</span><span class="stars">' + esc(String(chore.stars || 1)) + " star" + ((chore.stars || 1) === 1 ? "" : "s") + "</span></button>";
+        html += '<div class="day-circles">';
+        days.forEach(function (day) {
+          var key = ymd(day);
+          var on = !!chore.completions[key];
+          var scheduled = (chore.days || []).indexOf(day.getDay()) !== -1;
+          html += '<button type="button" class="day-dot' + (on ? " on" : "") + '" data-action="toggle-chore-day" data-id="' + esc(chore.id) + '" data-date="' + key + '" aria-label="' + esc(chore.title + " " + DAY_SHORT[day.getDay()]) + '"' + (scheduled ? "" : " disabled") + ">" + DAY_LETTER[day.getDay()] + "</button>";
+        });
+        html += '</div><div class="chore-actions"><button type="button" class="btn' + (doneToday ? "" : " white") + '" data-action="toggle-chore" data-id="' + esc(chore.id) + '">' + (doneToday ? "Undo today" : "Check") + "</button></div></article>";
+      });
+      html += "</div></section>";
+    });
+    html += "</div>";
+    return html;
+  }
+
+  function renderRewards() {
+    var html = '<div class="compact-row"><button type="button" class="btn white" data-action="add-reward">Add reward</button></div><div class="columns">';
+    state.data.people.forEach(function (person) {
+      html += '<section class="person-col" style="--person:' + safeColor(person.color) + '"><div class="col-head"><h2>' + esc(person.name) + '</h2><div class="star-balance">' + (person.stars || 0) + ((person.stars || 0) === 1 ? " star" : " stars") + "</div></div><div class=\"col-body\">";
+      state.data.rewards.forEach(function (reward) {
+        html += '<article class="reward-card"><span class="t">' + esc(reward.title) + '</span><span class="stars">' + esc(String(reward.stars || 0)) + " stars</span>";
+        html += '<div class="chore-actions"><button type="button" class="btn white" data-action="redeem-reward" data-id="' + esc(reward.id) + '" data-person="' + esc(person.id) + '">Redeem</button>';
+        html += '<button type="button" class="btn" data-action="edit-reward" data-id="' + esc(reward.id) + '">Edit</button></div></article>';
+      });
+      if (!state.data.rewards.length) html += '<p class="today-empty">Add a reward to redeem with stars.</p>';
+      html += "</div></section>";
+    });
+    if (!state.data.people.length) html += '<div class="empty"><h2>Add people first</h2><p>Star balances belong to each person.</p></div>';
+    html += "</div>";
+    return html;
+  }
+
+  function mealFor(date, slot) {
+    var i;
+    for (i = 0; i < state.data.meals.length; i++) {
+      if (state.data.meals[i].date === date && state.data.meals[i].slot === slot) return state.data.meals[i];
+    }
+    return null;
+  }
+
+  function renderMeals() {
+    var start = startOfWeek(anchorDate(), prefs().weekStart);
+    var days = [];
+    var i, d, slot, meal, recipe;
+    for (i = 0; i < 7; i++) days.push(addDays(start, i));
+    var html = '<div class="compact-row"><button type="button" class="btn" data-action="prev">Prev</button><button type="button" class="btn" data-action="jump-today">Today</button><button type="button" class="btn" data-action="next">Next</button><span class="range-label">' + esc(rangeText() || (days[0].getDate() + "–" + days[6].getDate())) + "</span></div>";
+    html += '<div class="meal-wrap" data-scroll><div class="meal-grid"><div></div>';
+    days.forEach(function (day) {
+      html += '<div class="meal-head">' + DAY_SHORT[day.getDay()] + " " + day.getDate() + "</div>";
+    });
+    Model.MEAL_SLOTS.forEach(function (slotName) {
+      html += '<div class="meal-slot">' + MEAL_LABEL[slotName] + "</div>";
+      days.forEach(function (day) {
+        meal = mealFor(ymd(day), slotName);
+        recipe = meal && meal.recipeId ? recipeById(meal.recipeId) : null;
+        html += '<button type="button" class="meal-cell' + (ymd(day) === ymd(state.now) ? " is-today" : "") + '" data-action="open-meal" data-date="' + ymd(day) + '" data-slot="' + slotName + '">';
+        if (meal) html += '<span class="t">' + esc(meal.title || (recipe && recipe.title) || "Meal") + '</span><span class="m">' + esc(recipe ? recipe.category : "Tap to edit") + "</span>";
+        else html += '<span class="m">Add</span>';
+        html += "</button>";
+      });
+    });
+    html += "</div></div>";
+    return html;
+  }
+
+  function groceryList() {
+    var i;
+    for (i = 0; i < state.data.lists.length; i++) {
+      if (String(state.data.lists[i].name || "").toLowerCase() === "grocery") return state.data.lists[i];
+    }
+    return state.data.lists[0] || null;
+  }
+
+  function renderLists() {
+    var html = '<div class="compact-row"><form class="inline-form" data-action="add-list" style="margin:0"><input name="name" type="text" maxlength="40" placeholder="New list" aria-label="New list name"><button class="btn" type="submit">Add list</button></form>';
+    html += '<button type="button" class="btn" data-action="share-lists">Share lists</button><button type="button" class="btn" data-action="import-notes">Paste from Notes</button></div>';
+    html += '<div class="columns">';
+    state.data.lists.forEach(function (list) {
+      var items = state.data.todos.filter(function (t) { return t.listId === list.id; }).sort(function (a, b) {
+        return todoRank(a) < todoRank(b) ? -1 : 1;
+      });
+      html += '<section class="list-col"><div class="col-head"><h2>' + esc(list.name) + '</h2><div class="meta">' + items.filter(function (t) { return !t.done; }).length + " open</div></div><div class=\"col-body\">";
+      var grouped = {};
+      var ungrouped = [];
+      items.forEach(function (todo) {
+        if (todo.groupId) {
+          grouped[todo.groupId] = grouped[todo.groupId] || [];
+          grouped[todo.groupId].push(todo);
+        } else ungrouped.push(todo);
+      });
+      (list.groups || []).forEach(function (group) {
+        html += '<div class="group-label">' + esc(group.name) + "</div>";
+        (grouped[group.id] || []).forEach(function (todo) { html += listItemHtml(todo); });
+      });
+      if (ungrouped.length && (list.groups || []).length) html += '<div class="group-label">Other</div>';
+      ungrouped.forEach(function (todo) { html += listItemHtml(todo); });
+      if (!items.length) html += '<p class="today-empty">List is clear.</p>';
+      html += '</div><form class="list-add" data-action="add-list-item" data-id="' + esc(list.id) + '"><input name="title" type="text" maxlength="140" placeholder="Add item" aria-label="Add item to ' + esc(list.name) + '" value="' + esc(state.listDrafts[list.id] || "") + '"><button class="btn white" type="submit">Add</button></form>';
+      html += '<div class="col-foot"><button type="button" class="btn" data-action="add-group" data-id="' + esc(list.id) + '">Add group</button>';
+      html += '<button type="button" class="btn" data-action="share-list" data-id="' + esc(list.id) + '">Share</button>';
+      if (state.data.lists.length > 1) html += '<button type="button" class="btn" data-action="confirm-delete-list" data-id="' + esc(list.id) + '">Delete</button>';
+      html += "</div></section>";
+    });
+    html += "</div>";
+    return html;
+  }
+
+  function listItemHtml(todo) {
+    var html = '<div class="list-item' + (todo.done ? " is-done" : "") + '">';
+    html += '<button type="button" class="check' + (todo.done ? " is-on" : "") + '" data-action="toggle-todo" data-id="' + esc(todo.id) + '" aria-pressed="' + (todo.done ? "true" : "false") + '"><span class="box"></span></button>';
+    html += '<button type="button" class="todo-main" data-action="edit-todo" data-id="' + esc(todo.id) + '"><span class="t">' + esc(todo.title) + '</span><span class="m">' + esc(todoMeta(todo) || "") + "</span></button></div>";
+    return html;
+  }
+
+  function renderRecipes() {
+    var html = '<div class="compact-row"><button type="button" class="btn white" data-action="add-recipe">Add recipe</button></div><div class="panel-scroll" data-scroll><div class="recipe-grid">';
+    if (!state.data.recipes.length) html += '<div class="empty"><h2>No recipes yet</h2><p>Save recipes here, then drop them onto the meal plan.</p></div>';
+    state.data.recipes.forEach(function (recipe) {
+      html += '<button type="button" class="recipe-card" data-action="open-recipe" data-id="' + esc(recipe.id) + '"><h3>' + esc(recipe.title) + "</h3><p>" + esc(recipe.category || "Recipe") + " · " + ((recipe.ingredients || []).length) + " ingredients</p></button>";
+    });
+    html += "</div></div>";
+    return html;
+  }
+
+  function renderPhotos() {
+    var html = '<div class="compact-row"><label class="btn white file-label">Add photos<input id="photo-file" class="file-input" type="file" accept="image/*" multiple></label>';
+    html += '<button type="button" class="btn" data-action="toggle-idle">' + (prefs().idlePhotos ? "Idle photos on" : "Idle photos off") + "</button></div>";
+    html += '<div class="panel-scroll" data-scroll><div class="photo-grid">';
+    if (!state.data.photos.length) html += '<div class="empty"><h2>No photos yet</h2><p>Add pictures from this iPad. They stay on the device.</p></div>';
+    state.data.photos.forEach(function (photo) {
+      html += '<button type="button" class="photo-tile" data-action="open-photo" data-id="' + esc(photo.id) + '"><img data-photo="' + esc(photo.id) + '" alt="' + esc(photo.name || "Photo") + '"><span>' + esc(photo.name || "Photo") + "</span></button>";
+    });
+    html += "</div></div>";
+    return html;
+  }
+
+  function renderCalendarView() {
     var view = prefs().view;
     var d, start, i, days;
-    if (view === "tasks") return renderTasks();
     if (view === "month") return renderMonth();
     if (view === "agenda") return renderAgenda();
     if (view === "day") return renderWeekLike([anchorDate()]);
@@ -936,6 +892,27 @@
     days = [];
     for (i = 0; i < 7; i++) days.push(addDays(start, i));
     return renderWeekLike(days);
+  }
+
+  function renderSection() {
+    var name = section();
+    if (name === "chores") return renderChores();
+    if (name === "rewards") return renderRewards();
+    if (name === "meals") return renderMeals();
+    if (name === "lists") return renderLists();
+    if (name === "recipes") return renderRecipes();
+    if (name === "photos") return renderPhotos();
+    if (name === "settings") return renderSettingsPage();
+    return renderCalendarBar() + '<div class="layout"><aside class="today' + (prefs().todayHidden ? " is-hidden" : "") + '" aria-label="Today">' + renderToday() + '</aside><div class="main" id="main">' + renderCalendarView() + "</div></div>";
+  }
+
+  function renderNav() {
+    var html = '<nav class="bottom-nav" aria-label="Home Board sections">';
+    SECTIONS.forEach(function (item) {
+      var on = section() === item[0] ? " on" : "";
+      html += '<button type="button" class="nav-btn' + on + '" data-action="set-section" data-section="' + item[0] + '" aria-pressed="' + (on ? "true" : "false") + '">' + navIcon(item[0]) + "<span>" + item[1] + "</span></button>";
+    });
+    return html + "</nav>";
   }
 
   function field(name, fallback) {
@@ -946,7 +923,7 @@
 
   function renderPeoplePicks(selected) {
     var html = '<div class="people-picks">';
-    if (!state.data.people.length) return '<p>No people yet. Add them in Settings. Events can stay unassigned.</p>';
+    if (!state.data.people.length) return "<p>No people yet. Add them in Settings. Events can stay unassigned.</p>";
     state.data.people.forEach(function (p) {
       var on = (selected || []).indexOf(p.id) !== -1;
       html += '<button type="button" class="chip' + (on ? " on" : "") + '" data-action="toggle-person" data-id="' + esc(p.id) + '" aria-pressed="' + (on ? "true" : "false") + '"><i class="swatch" style="background:' + safeColor(p.color) + '"></i>' + esc(p.name) + "</button>";
@@ -961,7 +938,14 @@
     if (state.sheet.type === "feed") return renderFeedSheet();
     if (state.sheet.type === "todo") return renderTodoSheet();
     if (state.sheet.type === "calendars") return renderCalendars();
-    if (state.sheet.type === "settings") return renderSettings();
+    if (state.sheet.type === "chore") return renderChoreSheet();
+    if (state.sheet.type === "reward") return renderRewardSheet();
+    if (state.sheet.type === "redeemed") return renderRedeemedSheet();
+    if (state.sheet.type === "recipe") return renderRecipeSheet();
+    if (state.sheet.type === "meal") return renderMealSheet();
+    if (state.sheet.type === "photo") return renderPhotoSheet();
+    if (state.sheet.type === "notes-import") return renderNotesImport();
+    if (state.sheet.type === "group") return renderGroupSheet();
     return "";
   }
 
@@ -971,7 +955,7 @@
 
   function renderConfirm() {
     var sheet = state.sheet;
-    return sheetHead(sheet.title) + "<p>" + esc(sheet.body) + '</p><button type="button" class="btn white" data-action="confirm-yes">' + esc(sheet.yes || "Confirm") + '</button></div></div>';
+    return sheetHead(sheet.title) + "<p>" + esc(sheet.body) + '</p><button type="button" class="btn white" data-action="confirm-yes">' + esc(sheet.yes || "Confirm") + "</button></div></div>";
   }
 
   function renderEventSheet() {
@@ -996,7 +980,7 @@
     html += '<div class="field"><label class="lbl" for="ev-title">Title</label><input id="ev-title" name="title" type="text" maxlength="140" value="' + esc(field("title", existing ? existing.summary : "")) + '"></div>';
     html += '<div class="form-row"><div class="field half"><label class="lbl" for="ev-date">Date</label><input id="ev-date" name="date" type="date" value="' + esc(field("date", dateFallback)) + '"></div>';
     html += '<div class="field half"><label class="lbl" for="ev-cal">Calendar</label>' + selectHtml("ev-cal", "calendarId", field("calendarId", existing ? existing.calendarId : defaultCalendarId()), localCalendarOptions()) + "</div></div>";
-    html += '<label class="checkline"><input name="allDay" type="checkbox"' + (allDay ? " checked" : "") + '><span>All day</span></label>';
+    html += '<label class="checkline"><input name="allDay" type="checkbox"' + (allDay ? " checked" : "") + "><span>All day</span></label>";
     html += '<div class="form-row' + (allDay ? "" : " is-hidden") + '"><div class="field half"><label class="lbl" for="ev-end-date">Through</label><input id="ev-end-date" name="endDate" type="date" value="' + esc(field("endDate", endDateFallback)) + '"></div></div>';
     html += '<div class="form-row' + (allDay ? " is-hidden" : "") + '"><div class="field half"><label class="lbl" for="ev-start">Start</label><input id="ev-start" name="startTime" type="time" value="' + esc(field("startTime", pad(Math.floor(startMin / 60)) + ":" + pad(startMin % 60))) + '"></div>';
     html += '<div class="field half"><label class="lbl" for="ev-end">End</label><input id="ev-end" name="endTime" type="time" value="' + esc(field("endTime", pad(Math.floor(endMin / 60)) + ":" + pad(endMin % 60))) + '"></div></div>';
@@ -1013,7 +997,10 @@
     html += '<div class="field"><label class="lbl" for="ev-notes">Notes</label><textarea id="ev-notes" name="notes" maxlength="2000">' + esc(field("notes", existing ? existing.description : "")) + "</textarea></div>";
     if (existing && existing.rrule) html += "<p>Saving changes the whole repeat, not a single day. This copy stays on the iPad.</p>";
     html += '<button class="btn white" type="submit">Save event</button>';
-    if (existing) html += '<button type="button" class="btn" data-action="confirm-delete-event" data-id="' + esc(existing.id) + '">Delete</button>';
+    if (existing) {
+      html += '<button type="button" class="btn" data-action="add-to-apple" data-id="' + esc(existing.id) + '">Add to Apple Calendar</button>';
+      html += '<button type="button" class="btn" data-action="confirm-delete-event" data-id="' + esc(existing.id) + '">Delete</button>';
+    }
     html += "</form></div></div>";
     return html;
   }
@@ -1039,32 +1026,160 @@
     if (ev.tentative) html += "<p>Marked tentative on the feed.</p>";
     if (ev.partialRule) html += "<p>Part of this repeat rule was simplified. Hourly and some less common pieces are not expanded.</p>";
     if (ev.unresolvedTz) html += "<p>This event had no usable timezone, so it uses this iPad's clock.</p>";
-    html += "<p>Read-only feed. The time and title come from the calendar file. Home Board does not write them back to Google or iCloud. Change them there, then refresh. Who the event is for is saved only on this iPad.</p>";
+    html += "<p>Read-only copy. Home Board does not write this event back to Google or iCloud. Change it there, then refresh. Who the event is for is saved only on this iPad.</p>";
     html += '<div class="field"><span class="lbl">People on this iPad</span>' + renderPeoplePicks(state.sheet.peopleIds) + "</div>";
     html += '<button type="button" class="btn white" data-action="save-feed-people">Save people</button></div></div>';
     return html;
   }
 
+  function groupOptions(listId) {
+    var list = listById(listId);
+    var opts = [{ value: "", label: "No group" }];
+    if (list) (list.groups || []).forEach(function (g) { opts.push({ value: g.id, label: g.name }); });
+    return opts;
+  }
+
   function renderTodoSheet() {
     var todo = state.sheet.id ? todoById(state.sheet.id) : null;
     var lists = state.data.lists.map(function (list) { return { value: list.id, label: list.name }; });
+    var listId = field("listId", todo ? todo.listId : prefs().activeListId);
     var html = sheetHead(todo ? "Edit item" : "New item");
     if (state.sheet.error) html += '<p class="sheet-error">' + esc(state.sheet.error) + "</p>";
     html += '<form id="todo-form" data-action="save-todo">';
     html += '<div class="field"><label class="lbl" for="td-title">Title</label><input id="td-title" name="title" type="text" maxlength="140" value="' + esc(field("title", todo ? todo.title : "")) + '"></div>';
-    html += '<div class="form-row"><div class="field half"><label class="lbl" for="td-list">List</label>' + selectHtml("td-list", "listId", field("listId", todo ? todo.listId : prefs().activeListId), lists) + "</div>";
-    html += '<div class="field half"><label class="lbl" for="td-person">Person</label>' + selectHtml("td-person", "personId", field("personId", todo ? todo.personId : ""), personOptions("Anyone")) + "</div></div>";
-    html += '<div class="form-row"><div class="field half"><label class="lbl" for="td-due">Due</label><input id="td-due" name="due" type="date" value="' + esc(field("due", todo ? todo.due : "")) + '"></div>';
-    html += '<div class="field half"><label class="lbl" for="td-repeat">Repeat</label>' + selectHtml("td-repeat", "repeat", field("repeat", todo ? todo.repeat : ""), [
+    html += '<div class="form-row"><div class="field half"><label class="lbl" for="td-list">List</label>' + selectHtml("td-list", "listId", listId, lists) + "</div>";
+    html += '<div class="field half"><label class="lbl" for="td-group">Group</label>' + selectHtml("td-group", "groupId", field("groupId", todo ? todo.groupId : ""), groupOptions(listId)) + "</div></div>";
+    html += '<div class="form-row"><div class="field half"><label class="lbl" for="td-person">Person</label>' + selectHtml("td-person", "personId", field("personId", todo ? todo.personId : ""), personOptions("Anyone")) + "</div>";
+    html += '<div class="field half"><label class="lbl" for="td-due">Due</label><input id="td-due" name="due" type="date" value="' + esc(field("due", todo ? todo.due : "")) + '"></div></div>';
+    html += '<div class="field"><label class="lbl" for="td-repeat">Repeat</label>' + selectHtml("td-repeat", "repeat", field("repeat", todo ? todo.repeat : ""), [
       { value: "", label: "Does not repeat" },
       { value: "daily", label: "Daily" },
       { value: "weekly", label: "Weekly" },
       { value: "monthly", label: "Monthly" }
-    ]) + "</div></div>";
+    ]) + "</div>";
     html += '<div class="field"><label class="lbl" for="td-notes">Notes</label><textarea id="td-notes" name="notes" maxlength="2000">' + esc(field("notes", todo ? todo.notes : "")) + "</textarea></div>";
     html += '<button class="btn white" type="submit">Save item</button>';
     if (todo) html += '<button type="button" class="btn" data-action="confirm-delete-todo" data-id="' + esc(todo.id) + '">Delete</button>';
     html += "</form></div></div>";
+    return html;
+  }
+
+  function renderChoreSheet() {
+    var chore = state.sheet.id ? choreById(state.sheet.id) : null;
+    var html = sheetHead(chore ? "Edit chore" : "New chore");
+    if (state.sheet.error) html += '<p class="sheet-error">' + esc(state.sheet.error) + "</p>";
+    html += '<form id="chore-form" data-action="save-chore">';
+    html += '<div class="field"><label class="lbl">Title</label><input name="title" type="text" maxlength="140" value="' + esc(field("title", chore ? chore.title : "")) + '"></div>';
+    html += '<div class="form-row"><div class="field half"><label class="lbl">Person</label>' + selectHtml("", "personId", field("personId", chore ? chore.personId : (state.data.people[0] && state.data.people[0].id) || ""), personOptions("Choose")) + "</div>";
+    html += '<div class="field half"><label class="lbl">Stars</label><input name="stars" type="number" min="1" max="20" value="' + esc(field("stars", chore ? chore.stars : 1)) + '"></div></div>';
+    html += '<button class="btn white" type="submit">Save chore</button>';
+    if (chore) html += '<button type="button" class="btn" data-action="confirm-delete-chore" data-id="' + esc(chore.id) + '">Delete</button>';
+    html += "</form></div></div>";
+    return html;
+  }
+
+  function renderRewardSheet() {
+    var reward = state.sheet.id ? rewardById(state.sheet.id) : null;
+    var html = sheetHead(reward ? "Edit reward" : "New reward");
+    if (state.sheet.error) html += '<p class="sheet-error">' + esc(state.sheet.error) + "</p>";
+    html += '<form id="reward-form" data-action="save-reward">';
+    html += '<div class="field"><label class="lbl">Title</label><input name="title" type="text" maxlength="140" value="' + esc(field("title", reward ? reward.title : "")) + '"></div>';
+    html += '<div class="field"><label class="lbl">Star cost</label><input name="stars" type="number" min="1" max="200" value="' + esc(field("stars", reward ? reward.stars : 10)) + '"></div>';
+    html += '<button class="btn white" type="submit">Save reward</button>';
+    if (reward) html += '<button type="button" class="btn" data-action="confirm-delete-reward" data-id="' + esc(reward.id) + '">Delete</button>';
+    html += "</form></div></div>";
+    return html;
+  }
+
+  function renderRedeemedSheet() {
+    var rec = redemptionById(state.sheet.id);
+    var person = rec ? personById(rec.personId) : null;
+    var html = sheetHead("Reward redeemed");
+    if (!rec) return html + "</div></div>";
+    html += "<p>" + esc((person ? person.name : "Someone") + " redeemed " + rec.title + " for " + rec.stars + " stars.") + "</p>";
+    html += "<p>Stars left: " + (person ? person.stars : 0) + "</p>";
+    if (!rec.undone) html += '<button type="button" class="btn white" data-action="unredeem" data-id="' + esc(rec.id) + '">Unredeem</button>';
+    else html += "<p>This reward was put back.</p>";
+    html += "</div></div>";
+    return html;
+  }
+
+  function renderRecipeSheet() {
+    var recipe = state.sheet.id ? recipeById(state.sheet.id) : null;
+    var editing = state.sheet.edit || !recipe;
+    var html = sheetHead(recipe ? recipe.title : "New recipe");
+    if (!editing && recipe) {
+      html += "<p>" + esc(recipe.category || "Recipe") + "</p>";
+      html += "<h3>Ingredients</h3><ul class=\"feature-list\">" + (recipe.ingredients || []).map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("") + "</ul>";
+      html += "<h3>Directions</h3><p style=\"white-space:pre-wrap\">" + esc(recipe.directions || "") + "</p>";
+      html += '<button type="button" class="btn white" data-action="recipe-to-grocery" data-id="' + esc(recipe.id) + '">Send ingredients to grocery</button>';
+      html += '<button type="button" class="btn" data-action="edit-recipe" data-id="' + esc(recipe.id) + '">Edit</button>';
+      html += '<button type="button" class="btn" data-action="share-recipe" data-id="' + esc(recipe.id) + '">Share</button>';
+      html += "</div></div>";
+      return html;
+    }
+    if (state.sheet.error) html += '<p class="sheet-error">' + esc(state.sheet.error) + "</p>";
+    html += '<form id="recipe-form" data-action="save-recipe">';
+    html += '<div class="field"><label class="lbl">Title</label><input name="title" type="text" maxlength="140" value="' + esc(field("title", recipe ? recipe.title : "")) + '"></div>';
+    html += '<div class="field"><label class="lbl">Category</label><input name="category" type="text" maxlength="40" value="' + esc(field("category", recipe ? recipe.category : "")) + '"></div>';
+    html += '<div class="field"><label class="lbl">Ingredients, one per line</label><textarea name="ingredients">' + esc(field("ingredients", recipe ? (recipe.ingredients || []).join("\n") : "")) + "</textarea></div>";
+    html += '<div class="field"><label class="lbl">Directions</label><textarea name="directions">' + esc(field("directions", recipe ? recipe.directions : "")) + "</textarea></div>";
+    html += '<button class="btn white" type="submit">Save recipe</button>';
+    if (recipe) html += '<button type="button" class="btn" data-action="confirm-delete-recipe" data-id="' + esc(recipe.id) + '">Delete</button>';
+    html += "</form></div></div>";
+    return html;
+  }
+
+  function renderMealSheet() {
+    var meal = state.sheet.id ? mealById(state.sheet.id) : mealFor(state.sheet.date, state.sheet.slot);
+    var recipe = meal && meal.recipeId ? recipeById(meal.recipeId) : null;
+    var html = sheetHead((MEAL_LABEL[state.sheet.slot] || "Meal") + " · " + shortDate(state.sheet.date));
+    if (recipe && !state.sheet.edit) {
+      html += "<p><strong>" + esc(recipe.title) + "</strong></p>";
+      html += "<p>" + esc(recipe.category || "") + "</p>";
+      html += "<h3>Ingredients</h3><ul class=\"feature-list\">" + (recipe.ingredients || []).map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("") + "</ul>";
+      html += "<h3>Directions</h3><p style=\"white-space:pre-wrap\">" + esc(recipe.directions || "") + "</p>";
+      html += '<button type="button" class="btn white" data-action="recipe-to-grocery" data-id="' + esc(recipe.id) + '">Send ingredients to grocery</button>';
+      html += '<button type="button" class="btn" data-action="edit-meal">Change meal</button>';
+      html += '<button type="button" class="btn" data-action="clear-meal">Clear</button></div></div>';
+      return html;
+    }
+    if (meal && !recipe && !state.sheet.edit) {
+      html += "<p>" + esc(meal.title) + "</p>";
+      html += '<button type="button" class="btn" data-action="edit-meal">Change meal</button>';
+      html += '<button type="button" class="btn" data-action="clear-meal">Clear</button></div></div>';
+      return html;
+    }
+    var opts = [{ value: "", label: "No recipe, just a name" }];
+    state.data.recipes.forEach(function (r) { opts.push({ value: r.id, label: r.title }); });
+    html += '<form id="meal-form" data-action="save-meal">';
+    html += '<div class="field"><label class="lbl">Recipe</label>' + selectHtml("", "recipeId", field("recipeId", meal ? meal.recipeId : ""), opts) + "</div>";
+    html += '<div class="field"><label class="lbl">Or a name</label><input name="title" type="text" maxlength="140" value="' + esc(field("title", meal ? meal.title : "")) + '"></div>';
+    html += '<button class="btn white" type="submit">Save meal</button></form></div></div>';
+    return html;
+  }
+
+  function renderPhotoSheet() {
+    var photo = photoById(state.sheet.id);
+    var html = sheetHead(photo ? (photo.name || "Photo") : "Photo");
+    if (photo) html += '<img data-photo="' + esc(photo.id) + '" alt="" style="width:100%;border-radius:12px">';
+    html += '<button type="button" class="btn" data-action="confirm-delete-photo" data-id="' + esc(state.sheet.id) + '">Delete photo</button></div></div>';
+    return html;
+  }
+
+  function renderNotesImport() {
+    var html = sheetHead("Paste from Notes");
+    html += "<p>Apple Notes has no public API, so Home Board cannot read Notes by itself. Copy a note, paste it here, and each line becomes a list item.</p>";
+    html += '<form id="notes-form" data-action="save-notes-import">';
+    html += '<div class="field"><label class="lbl">List</label>' + selectHtml("", "listId", prefs().activeListId, state.data.lists.map(function (l) { return { value: l.id, label: l.name }; })) + "</div>";
+    html += '<div class="field"><label class="lbl">Note text</label><textarea name="text" maxlength="8000"></textarea></div>';
+    html += '<button class="btn white" type="submit">Add lines</button></form></div></div>';
+    return html;
+  }
+
+  function renderGroupSheet() {
+    var html = sheetHead("New group");
+    html += '<form data-action="save-group" data-id="' + esc(state.sheet.listId) + '"><div class="field"><label class="lbl">Group name</label><input name="name" type="text" maxlength="40"></div><button class="btn white" type="submit">Add group</button></form></div></div>';
     return html;
   }
 
@@ -1094,10 +1209,10 @@
 
   function renderCalendars() {
     var html = sheetHead("Calendars");
-    html += "<p>Feeds are read-only. Home Board keeps a copy on this iPad and does not change Google Calendar or iCloud.</p>";
+    html += "<p>Feeds are read-only copies. Home Board keeps them on this iPad and does not change Google Calendar or iCloud.</p>";
     state.data.calendars.forEach(function (cal) {
       html += '<article class="cal-card' + (cal.enabled === false ? " is-off" : "") + '" data-cal="' + esc(cal.id) + '"><h3>' + esc(cal.name) + (cal.isDemo ? " · Sample" : "") + "</h3>";
-      html += "<p>" + esc(cal.source === "local" ? "Events added on this iPad." : cal.source === "file" ? "Imported from a file. It does not update on its own." : "Address saved on this iPad.") + "</p>";
+      html += "<p>" + esc(cal.source === "local" ? "Events added on this iPad." : cal.source === "file" ? "Imported from a file. It does not update on its own." : cal.source === "google-api" ? "Copied from Google Calendar with a short-lived browser sign-in." : "Address saved on this iPad.") + "</p>";
       if (cal.url) html += "<p>" + esc(redactUrl(cal.url)) + "</p>";
       if (cal.lastStatus) html += "<p>" + esc(cal.lastStatus) + "</p>";
       if (cal.lastFetched) html += '<p class="today-empty">Updated ' + esc(formatTime(new Date(cal.lastFetched))) + " · " + esc(shortDate(ymd(new Date(cal.lastFetched)))) + "</p>";
@@ -1109,7 +1224,7 @@
       if (cal.source !== "local" || cal.isDemo) html += '<button type="button" class="btn" data-action="confirm-delete-cal" data-id="' + esc(cal.id) + '">Remove</button>';
       if (state.editUrlId === cal.id) {
         html += '<form data-action="save-cal-url" data-id="' + esc(cal.id) + '"><div class="field"><label class="lbl">Replace address</label><input name="url" type="url" autocomplete="off" spellcheck="false" value="' + esc(cal.url) + '"></div><button class="btn white" type="submit">Save address</button></form>';
-      } else if (cal.source !== "local") {
+      } else if (cal.source !== "local" && cal.source !== "google-api") {
         html += '<button type="button" class="btn" data-action="edit-url" data-id="' + esc(cal.id) + '">Replace link</button>';
       }
       html += "</article>";
@@ -1128,28 +1243,29 @@
 
   function renderSetup() {
     return '<h3>Google Calendar</h3><ol class="steps">' +
-      '<li><span class="n">1</span>On a computer, open calendar.google.com.</li>' +
-      '<li><span class="n">2</span>Click the gear, then Settings.</li>' +
-      '<li><span class="n">3</span>In the left column, choose the calendar you want on the iPad.</li>' +
-      '<li><span class="n">4</span>Scroll to Integrate calendar.</li>' +
-      '<li><span class="n">5</span>Copy Secret address in iCal format. It contains /private- and ends in .ics.</li>' +
-      '<li><span class="n">6</span>Paste it above. Treat it like a password. Anyone with that address can read the calendar.</li>' +
-      '<li><span class="n">7</span>The public calendar id is only useful if that calendar is already public.</li></ol>' +
+      '<li><span class="n">1</span>Safari cannot read a Google calendar link directly. The calendar host sends no CORS header.</li>' +
+      '<li><span class="n">2</span>On a computer, open calendar.google.com, Settings, then the calendar.</li>' +
+      '<li><span class="n">3</span>Copy Secret address in iCal format. It contains /private- and ends in .ics.</li>' +
+      '<li><span class="n">4</span>Paste it above, or import the downloaded .ics file. Treat the address like a password.</li>' +
+      '<li><span class="n">5</span>A Google sign-in can copy events for about an hour if you add a Client ID in Settings. That is not the Calendar app on this iPad, and the sign-in expires.</li></ol>' +
       '<h3>Apple Calendar (iCloud)</h3><ol class="steps">' +
-      '<li><span class="n">1</span>The calendar has to be public. A private iCloud calendar needs a password, and this page cannot sign in to iCloud.</li>' +
-      '<li><span class="n">2</span>On a Mac: open Calendar, Control-click the calendar, choose Sharing, turn on Public Calendar, and copy the link.</li>' +
-      '<li><span class="n">3</span>Or on iCloud.com: open Calendar, select the calendar, open sharing, turn on Public Calendar, and copy the link.</li>' +
-      '<li><span class="n">4</span>The link usually starts with webcal://. Paste it above. Home Board turns webcal into https.</li>' +
-      '<li><span class="n">5</span>A public link is readable by anyone who has it. Share only what you mean to publish.</li></ol>' +
+      '<li><span class="n">1</span>Apple Calendar has no public web API. Private iCloud calendars use CalDAV, which Safari cannot call.</li>' +
+      '<li><span class="n">2</span>A public calendar can be subscribed to: turn on Public Calendar and paste the webcal link.</li>' +
+      '<li><span class="n">3</span>Home Board can also export its own events as an .ics file that the Calendar app can open. That is a one-way copy, not a live sync.</li></ol>' +
       "<h3>If the fetch is blocked</h3><p>That is the normal result in Safari. Use Import file, or a proxy you run at home (Settings). The README next to this app explains HTTPS hosting and the optional proxy.</p>";
   }
 
-  function renderSettings() {
-    var draft = state.settingsDraft || {};
-    var html = sheetHead("Settings");
-    html += "<h3>People</h3><p>Colors mark whose event it is. The rest of the board stays cream and warm charcoal.</p>";
+  function renderSettingsPage() {
+    var draft = state.settingsDraft || settingsDraftFromPrefs();
+    var html = '<div class="settings-page panel-scroll" data-scroll><h2>Settings</h2>';
+    html += "<h3>Family</h3>";
+    html += '<div class="field"><label class="lbl" for="family-name">Family name</label><input id="family-name" form="settings-form" name="familyName" type="text" maxlength="40" value="' + esc(draft.familyName || "") + '"></div>';
+    html += "<h3>Weather</h3><p>Weather comes from Open-Meteo, which a static page can read without a secret key. If the iPad is offline, the last reading stays, or the weather hides.</p>";
+    html += '<div class="form-row"><div class="field half"><label class="lbl" for="weather-place">Town or city</label><input id="weather-place" form="settings-form" name="weatherPlace" type="text" maxlength="80" value="' + esc(draft.weatherPlace || "") + '"></div>';
+    html += '<div class="field half"><label class="lbl">Units</label>' + selectHtml("", "weatherUnit", draft.weatherUnit, [{ value: "fahrenheit", label: "Fahrenheit" }, { value: "celsius", label: "Celsius" }], "", 'form="settings-form"') + "</div></div>";
+    html += '<h3>People</h3><p>Colors mark whose event, chore, or reward column it is. The rest of the board stays cream and warm charcoal.</p>';
     state.data.people.forEach(function (p) {
-      html += '<div class="person-row"><i class="swatch" style="background:' + safeColor(p.color) + '"></i><span>' + esc(p.name) + (p.isDemo ? " · Sample" : "") + '</span><button type="button" class="btn" data-action="confirm-delete-person" data-id="' + esc(p.id) + '">Remove</button></div><div class="people-picks">';
+      html += '<div class="person-row"><i class="swatch" style="background:' + safeColor(p.color) + '"></i><span>' + esc(p.name) + (p.isDemo ? " · Sample" : "") + " · " + (p.stars || 0) + ' stars</span><button type="button" class="btn" data-action="confirm-delete-person" data-id="' + esc(p.id) + '">Remove</button></div><div class="people-picks">';
       PALETTE.forEach(function (color) {
         html += '<button type="button" class="chip' + (safeColor(p.color).toLowerCase() === color.toLowerCase() ? " on" : "") + '" data-action="person-color" data-id="' + esc(p.id) + '" data-color="' + color + '" aria-label="' + esc(p.name + " color " + color) + '"><i class="swatch" style="background:' + color + '"></i></button>';
       });
@@ -1163,21 +1279,48 @@
     html += '<form id="settings-form" data-action="save-settings"><h3>Display</h3><div class="form-row">';
     html += '<div class="field half"><label class="lbl">Week starts</label>' + selectHtml("", "weekStart", draft.weekStart, [{ value: "0", label: "Sunday" }, { value: "1", label: "Monday" }]) + "</div>";
     html += '<div class="field half"><label class="lbl">Feed refresh</label>' + selectHtml("", "refreshMinutes", draft.refreshMinutes, [{ value: "15", label: "Every 15 minutes" }, { value: "30", label: "Every 30 minutes" }, { value: "60", label: "Every hour" }]) + "</div></div>";
-    html += '<div class="field"><label class="lbl">Clock seconds</label>' + selectHtml("", "showSeconds", draft.showSeconds, [{ value: "yes", label: "Show seconds" }, { value: "no", label: "Hide seconds" }]) + "</div>";
+    html += '<div class="form-row"><div class="field half"><label class="lbl">Clock seconds</label>' + selectHtml("", "showSeconds", draft.showSeconds, [{ value: "yes", label: "Show seconds" }, { value: "no", label: "Hide seconds" }]) + "</div>";
+    html += '<div class="field half"><label class="lbl">Idle photo display</label>' + selectHtml("", "idlePhotos", draft.idlePhotos, [{ value: "no", label: "Off" }, { value: "yes", label: "On after idle" }]) + "</div></div>";
+    html += '<div class="field"><label class="lbl">Idle minutes</label>' + selectHtml("", "idleMinutes", draft.idleMinutes, [{ value: "2", label: "2 minutes" }, { value: "5", label: "5 minutes" }, { value: "10", label: "10 minutes" }]) + "</div>";
     html += '<h3>Optional proxy</h3><p>Leave this empty unless you run the proxy in tools/serve.py. If set, a blocked feed is requested again as this prefix plus the feed address. Example: http://192.168.1.20:8080/fetch?token=YOUR-TOKEN&amp;url=</p>';
     html += '<div class="field"><label class="lbl" for="proxy">Proxy prefix</label><input id="proxy" name="proxyPrefix" type="text" autocomplete="off" spellcheck="false" value="' + esc(draft.proxyPrefix || "") + '"></div>';
+    html += "<h3>Google Calendar sign-in</h3><p>This is optional. A static page cannot keep a Google login. If you create an OAuth client ID, Home Board can copy events while the short-lived token lasts. The token is kept in memory only. Leave this empty to keep using the secret iCal address or an imported file.</p>";
+    html += '<div class="field"><label class="lbl" for="google-client">Google OAuth client ID</label><input id="google-client" name="googleClientId" type="text" autocomplete="off" spellcheck="false" value="' + esc(draft.googleClientId || "") + '"></div>';
     html += '<button class="btn white" type="submit">Save settings</button></form>';
+    html += '<button type="button" class="btn" data-action="google-connect">Connect Google Calendar</button>';
+    if (state.googleStatus) html += "<p>" + esc(state.googleStatus) + "</p>";
+    html += "<h3>Apple Calendar</h3><p>Home Board cannot open the Calendar app's private store. You can export this iPad's events as a file the Calendar app can import, or subscribe with a public or secret iCal link.</p>";
+    html += '<button type="button" class="btn" data-action="export-ics">Export events for Calendar</button>';
+    html += '<button type="button" class="btn" data-action="open-calendars">Manage calendar feeds</button>';
+    html += "<h3>Apple Notes</h3><p>Apple Notes has no public API. Home Board can share a list through the iPad share sheet, which can include Notes, or you can paste a note into a list. It cannot sync with Notes.</p>";
+    html += '<button type="button" class="btn" data-action="share-lists">Share lists</button>';
+    html += '<button type="button" class="btn" data-action="import-notes">Paste from Notes</button>';
     html += "<h3>On the counter</h3><p>Add to Home Screen from Safari's share menu, then open that icon. Set Auto-Lock to Never if the iPad should stay awake. Wake Lock, when this browser has it, is only a hint and drops when you leave the page.</p>";
     html += '<button type="button" class="btn" data-action="wake">Keep display on</button>';
     if (state.wakeMessage) html += "<p>" + esc(state.wakeMessage) + "</p>";
-    html += "<h3>Backup</h3><p>The backup is a JSON file of this iPad's board. It includes calendar links, which work like passwords. Store it privately. On an iPad, the download may open in a new tab; use the share sheet to save it.</p>";
+    html += "<h3>Backup</h3><p>The backup is a JSON file of this iPad's board. It includes calendar links, which work like passwords. Photos stay in a separate store and are not inside that JSON. Store the file privately. On an iPad, the download may open in a new tab; use the share sheet to save it.</p>";
     html += '<button type="button" class="btn" data-action="export-backup">Download backup</button>';
     html += '<label class="btn file-label">Restore backup<input id="backup-file" class="file-input" type="file" accept="application/json,.json"></label>';
     if (hasDemo()) html += '<h3>Sample</h3><button type="button" class="btn" data-action="confirm-clear-demo">Clear sample data</button>';
     html += "<h3>This browser</h3><ul class=\"feature-list\">" + featureLines().map(function (line) {
       return "<li>" + esc(line) + "</li>";
-    }).join("") + "</ul></div></div>";
+    }).join("") + "</ul></div>";
     return html;
+  }
+
+  function settingsDraftFromPrefs() {
+    return {
+      weekStart: String(prefs().weekStart),
+      refreshMinutes: String(prefs().refreshMinutes),
+      showSeconds: prefs().showSeconds ? "yes" : "no",
+      proxyPrefix: prefs().proxyPrefix || "",
+      familyName: prefs().familyName || "Home Board",
+      weatherPlace: prefs().weatherPlace || "",
+      weatherUnit: prefs().weatherUnit || "fahrenheit",
+      idlePhotos: prefs().idlePhotos ? "yes" : "no",
+      idleMinutes: String(prefs().idleMinutes || 5),
+      googleClientId: prefs().googleClientId || ""
+    };
   }
 
   function featureLines() {
@@ -1188,11 +1331,19 @@
     if (!("wakeLock" in navigator)) lines.push("This browser cannot keep the screen awake. Use the iPad Auto-Lock setting.");
     else lines.push("Display lock is available after you tap Keep display on.");
     lines.push("There is no account. Anyone who can open this iPad can see the board.");
+    lines.push("Google and iCloud calendar links stay blocked in Safari unless you import a file or use your own proxy.");
     return lines;
   }
 
+  function renderIdle() {
+    if (!state.idleOn || !state.data.photos.length) return "";
+    var photo = state.data.photos[idleIndex % state.data.photos.length];
+    return '<div class="idle" data-action="wake-idle"><img data-photo="' + esc(photo.id) + '" alt=""><div class="hint">Tap to return to the board</div></div>';
+  }
+
   function renderApp() {
-    return renderNotes() + renderHeader() + '<div class="layout"><aside class="today" aria-label="Today">' + renderToday() + '</aside><div class="main" id="main">' + renderView() + "</div></div>" + renderSheet();
+    var body = '<div class="board" id="main">' + renderSection() + "</div>";
+    return renderNotes() + renderHeader() + '<div class="stage">' + body + "</div>" + renderNav() + renderSheet() + renderIdle();
   }
 
   function readForm(form) {
@@ -1213,30 +1364,63 @@
     var addForm = document.getElementById("add-cal");
     var settingsForm = document.getElementById("settings-form");
     var personForm = document.getElementById("person-form");
+    var choreForm = document.getElementById("chore-form");
+    var rewardForm = document.getElementById("reward-form");
+    var recipeForm = document.getElementById("recipe-form");
+    var mealForm = document.getElementById("meal-form");
     if (eventForm && state.sheet && state.sheet.type === "event") state.sheet.fields = readForm(eventForm);
     if (todoForm && state.sheet && state.sheet.type === "todo") state.sheet.fields = readForm(todoForm);
+    if (choreForm && state.sheet && state.sheet.type === "chore") state.sheet.fields = readForm(choreForm);
+    if (rewardForm && state.sheet && state.sheet.type === "reward") state.sheet.fields = readForm(rewardForm);
+    if (recipeForm && state.sheet && state.sheet.type === "recipe") state.sheet.fields = readForm(recipeForm);
+    if (mealForm && state.sheet && state.sheet.type === "meal") state.sheet.fields = readForm(mealForm);
     if (addForm) state.addCal = readForm(addForm);
-    if (settingsForm && state.settingsDraft) {
-      var next = readForm(settingsForm);
+    if (state.settingsDraft) {
+      var next = {};
       var key;
-      for (key in next) if (Object.prototype.hasOwnProperty.call(next, key)) state.settingsDraft[key] = next[key];
+      if (settingsForm) {
+        next = readForm(settingsForm);
+        for (key in next) if (Object.prototype.hasOwnProperty.call(next, key)) state.settingsDraft[key] = next[key];
+      }
+      var family = document.getElementById("family-name");
+      var place = document.getElementById("weather-place");
+      var unit = document.querySelector('select[name="weatherUnit"]');
+      if (family) state.settingsDraft.familyName = family.value;
+      if (place) state.settingsDraft.weatherPlace = place.value;
+      if (unit) state.settingsDraft.weatherUnit = unit.value;
     }
     if (personForm && personForm.elements.name) state.newPersonName = personForm.elements.name.value;
-    var title = document.getElementById("quick-title");
-    var person = document.getElementById("quick-person");
-    var due = document.getElementById("quick-due");
-    var rep = document.getElementById("quick-repeat");
-    if (title) state.quick.title = title.value;
-    if (person) state.quick.personId = person.value;
-    if (due) state.quick.due = due.value;
-    if (rep) state.quick.repeat = rep.value;
+    var drafts = document.querySelectorAll("form[data-action='add-list-item']");
+    var i;
+    for (i = 0; i < drafts.length; i++) {
+      if (drafts[i].elements.title) state.listDrafts[drafts[i].getAttribute("data-id")] = drafts[i].elements.title.value;
+    }
+  }
+
+  function fillPhotos() {
+    var imgs = document.querySelectorAll("img[data-photo]");
+    var i;
+    for (i = 0; i < imgs.length; i++) {
+      (function (img) {
+        var id = img.getAttribute("data-photo");
+        if (state.photoUrls[id]) {
+          img.src = state.photoUrls[id];
+          return;
+        }
+        window.HomeBoardDB.photoGet(id).then(function (blob) {
+          if (!blob) return;
+          state.photoUrls[id] = URL.createObjectURL(blob);
+          img.src = state.photoUrls[id];
+        });
+      })(imgs[i]);
+    }
   }
 
   function paint() {
     var view, key, prev, restore, next, boot, overlayEl, overlayTop, nextOverlay, reveal;
     if (!state.data) return;
     captureAll();
-    view = prefs().view;
+    view = section() + "|" + prefs().view;
     key = view + "|" + state.anchor;
     prev = document.querySelector("[data-scroll]");
     restore = prev && state.paintKey === key ? prev.scrollTop : null;
@@ -1244,10 +1428,11 @@
     overlayTop = overlayEl ? overlayEl.scrollTop : 0;
     state.paintKey = key;
     root.innerHTML = renderApp();
-    root.setAttribute("data-view", view);
+    root.setAttribute("data-view", prefs().view);
+    root.setAttribute("data-section", section());
     next = document.querySelector("[data-scroll]");
     if (next) {
-      if (restore === null && (view === "day" || view === "week")) next.scrollTop = Math.max(0, state.now.getHours() - 1) * HOUR;
+      if (restore === null && section() === "calendar" && (prefs().view === "day" || prefs().view === "week")) next.scrollTop = Math.max(0, state.now.getHours() - 1) * HOUR;
       else if (restore !== null) next.scrollTop = restore;
     }
     nextOverlay = document.querySelector(".overlay");
@@ -1259,16 +1444,12 @@
     }
     boot = document.getElementById("boot-error");
     if (boot) boot.hidden = true;
-    if (state.focusQuick) {
-      var q = document.getElementById("quick-title");
-      if (q) q.focus();
-      state.focusQuick = false;
-    }
     if (state.focusSheet) {
-      var first = document.querySelector("#event-form input, #todo-form input");
+      var first = document.querySelector("#event-form input, #todo-form input, #chore-form input, #recipe-form input");
       if (first) first.focus();
       state.focusSheet = false;
     }
+    fillPhotos();
   }
 
   function requestPaint() {
@@ -1325,23 +1506,34 @@
     el.textContent = msg;
   }
 
-  function viewFromHash() {
+  function hashSection() {
     var v = String(location.hash || "").replace("#", "");
-    return VIEWS[v] ? v : "";
+    if (v === "tasks") return "lists";
+    if (Model.CAL_VIEWS[v]) return "calendar";
+    return Model.SECTIONS[v] ? v : "";
+  }
+
+  function setSection(name) {
+    if (!Model.SECTIONS[name]) name = "calendar";
+    prefs().section = name;
+    if (name === "settings") state.settingsDraft = settingsDraftFromPrefs();
+    scheduleSave();
+    if (location.hash !== "#" + name) location.hash = name;
+    paint();
   }
 
   function setView(v) {
     prefs().view = v;
+    prefs().section = "calendar";
     scheduleSave();
-    if (location.hash !== "#" + v) location.hash = v;
     paint();
   }
 
   function step(dir) {
-    var view = prefs().view;
+    var view = section() === "meals" ? "week" : prefs().view;
     var d = anchorDate();
     if (view === "month") setAnchor(addMonths(d, dir));
-    else if (view === "week" || view === "agenda") setAnchor(addDays(d, 7 * dir));
+    else if (view === "week" || view === "agenda" || section() === "meals") setAnchor(addDays(d, 7 * dir));
     else setAnchor(addDays(d, dir));
     paint();
   }
@@ -1403,7 +1595,7 @@
     var date = parseYMD(f.date);
     var existing = state.sheet.eventId ? eventById(state.sheet.eventId) : null;
     var allDay = f.allDay === "yes";
-    var startMin, endMin, durationMs, durationDays, endDate, startParts, ev, idx;
+    var startMin, endMin, durationMs, durationDays, endDate, startParts, ev;
     if (!title) { state.sheet.error = "Add a title."; paint(); return; }
     if (!date) { state.sheet.error = "Choose a date."; paint(); return; }
     if (allDay) {
@@ -1471,6 +1663,7 @@
     todo.title = title;
     todo.notes = f.notes || "";
     todo.listId = f.listId || prefs().activeListId;
+    todo.groupId = f.groupId || "";
     todo.personId = f.personId || "";
     todo.due = f.due || "";
     todo.repeat = f.repeat || "";
@@ -1525,12 +1718,402 @@
     paint();
   }
 
+  function toggleChoreDay(id, date) {
+    var chore = choreById(id);
+    var person, key, on;
+    if (!chore) return;
+    key = date || ymd(state.now);
+    if ((chore.days || []).indexOf(parseDate(key).getDay()) === -1) return;
+    on = !chore.completions[key];
+    if (on) chore.completions[key] = true;
+    else delete chore.completions[key];
+    person = personById(chore.personId);
+    if (person) {
+      person.stars = Math.max(0, (person.stars || 0) + (on ? (chore.stars || 1) : -(chore.stars || 1)));
+    }
+    setFlash(on ? "Checked. Stars added." : "Unchecked. Stars removed.");
+    scheduleSave();
+    paint();
+  }
+
+  function redeemReward(rewardId, personId) {
+    var reward = rewardById(rewardId);
+    var person = personById(personId);
+    var rec;
+    if (!reward || !person) return;
+    if ((person.stars || 0) < (reward.stars || 0)) {
+      setFlash(person.name + " needs " + reward.stars + " stars for " + reward.title + ".");
+      paint();
+      return;
+    }
+    person.stars -= reward.stars;
+    rec = { id: uid("redeem"), personId: person.id, rewardId: reward.id, title: reward.title, stars: reward.stars, at: Date.now(), undone: false };
+    state.data.redemptions.push(rec);
+    state.sheet = { type: "redeemed", id: rec.id };
+    scheduleSave();
+    paint();
+  }
+
+  function unredeem(id) {
+    var rec = redemptionById(id);
+    var person;
+    if (!rec || rec.undone) return;
+    person = personById(rec.personId);
+    if (person) person.stars = (person.stars || 0) + rec.stars;
+    rec.undone = true;
+    setFlash("Reward put back. Stars restored.");
+    scheduleSave();
+    paint();
+  }
+
+  function groceryTarget() {
+    var list = groceryList();
+    if (list) return list;
+    list = makeList("Grocery", false);
+    state.data.lists.unshift(list);
+    return list;
+  }
+
+  function sendRecipeToGrocery(id) {
+    var recipe = recipeById(id);
+    var list = groceryTarget();
+    var added = 0;
+    if (!recipe) return;
+    (recipe.ingredients || []).forEach(function (line) {
+      var title = String(line || "").replace(/^\s+|\s+$/g, "");
+      if (!title) return;
+      state.data.todos.push({
+        id: uid("todo"),
+        listId: list.id,
+        title: title,
+        notes: recipe.title,
+        done: false,
+        personId: "",
+        due: "",
+        repeat: "",
+        groupId: "",
+        isDemo: false
+      });
+      added++;
+    });
+    setFlash(added ? "Added " + added + " ingredients to " + list.name + "." : "That recipe has no ingredients.");
+    scheduleSave();
+    paint();
+  }
+
+  function listText(list) {
+    var lines = [list.name];
+    state.data.todos.filter(function (t) { return t.listId === list.id && !t.done; }).forEach(function (t) {
+      lines.push("- " + t.title);
+    });
+    return lines.join("\n");
+  }
+
+  function shareText(title, text) {
+    if (navigator.share) {
+      navigator.share({ title: title, text: text }).catch(function () {});
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        setFlash("Copied. Paste it into Notes if you want.");
+        paint();
+      }).catch(function () {
+        setFlash("This browser cannot open the share sheet.");
+        paint();
+      });
+      return;
+    }
+    setFlash("This browser cannot open the share sheet.");
+    paint();
+  }
+
+  function downloadBlob(blob, name) {
+    var a = document.createElement("a");
+    var url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+  }
+
+  function icsEscape(s) {
+    return String(s || "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+  }
+
+  function eventToIcs(ev) {
+    var start = ev.start;
+    var lines = ["BEGIN:VEVENT", "UID:" + (ev.uid || ev.id), "SUMMARY:" + icsEscape(ev.summary)];
+    if (!start) return "";
+    if (ev.allDay) {
+      lines.push("DTSTART;VALUE=DATE:" + start.y + pad(start.m) + pad(start.d));
+      var end = addDays(new Date(start.y, start.m - 1, start.d), ev.durationDays || 1);
+      lines.push("DTEND;VALUE=DATE:" + end.getFullYear() + pad(end.getMonth() + 1) + pad(end.getDate()));
+    } else {
+      lines.push("DTSTART:" + start.y + pad(start.m) + pad(start.d) + "T" + pad(start.hh || 0) + pad(start.mm || 0) + "00");
+      var endMs = new Date(start.y, start.m - 1, start.d, start.hh || 0, start.mm || 0).getTime() + (ev.durationMs || 3600000);
+      var endD = new Date(endMs);
+      lines.push("DTEND:" + endD.getFullYear() + pad(endD.getMonth() + 1) + pad(endD.getDate()) + "T" + pad(endD.getHours()) + pad(endD.getMinutes()) + "00");
+    }
+    if (ev.location) lines.push("LOCATION:" + icsEscape(ev.location));
+    if (ev.description) lines.push("DESCRIPTION:" + icsEscape(ev.description));
+    lines.push("END:VEVENT");
+    return lines.join("\r\n");
+  }
+
+  function exportIcs(one) {
+    var events = one ? [one] : state.data.events.filter(function (ev) { return ev.source === "local"; });
+    var body = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Home Board//EN", "CALSCALE:GREGORIAN"];
+    events.forEach(function (ev) {
+      var piece = eventToIcs(ev);
+      if (piece) body.push(piece);
+    });
+    body.push("END:VCALENDAR");
+    downloadBlob(new Blob([body.join("\r\n")], { type: "text/calendar" }), one ? "home-board-event.ics" : "home-board.ics");
+    setFlash("Calendar file ready. Open it to add a copy to Apple Calendar. This does not keep the two in sync.");
+    paint();
+  }
+
+  function compressImage(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var max = 1600;
+        var w = img.width;
+        var h = img.height;
+        var scale = Math.min(1, max / Math.max(w, h));
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        if (canvas.toBlob) {
+          canvas.toBlob(function (blob) { resolve(blob || file); }, "image/jpeg", 0.82);
+        } else resolve(file);
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error("image"));
+      };
+      img.src = url;
+    });
+  }
+
+  function addPhotos(input) {
+    var files = input.files;
+    var i, jobs = [];
+    if (!files || !files.length) return;
+    for (i = 0; i < files.length; i++) {
+      (function (file) {
+        jobs.push(compressImage(file).then(function (blob) {
+          var photo = { id: uid("photo"), name: file.name || "Photo", addedAt: Date.now() };
+          return window.HomeBoardDB.photoPut(photo.id, blob).then(function () {
+            state.data.photos.push(photo);
+          });
+        }));
+      })(files[i]);
+    }
+    Promise.all(jobs).then(function () {
+      setFlash("Photos saved on this iPad.");
+      scheduleSave();
+      paint();
+    }).catch(function () {
+      setFlash("A photo could not be saved.");
+      paint();
+    });
+  }
+
+  function lookupWeather() {
+    var place = String(prefs().weatherPlace || "").replace(/^\s+|\s+$/g, "");
+    var unit = prefs().weatherUnit === "celsius" ? "celsius" : "fahrenheit";
+    if (!place && (prefs().weatherLat == null || prefs().weatherLon == null)) {
+      state.weather = null;
+      return Promise.resolve();
+    }
+    if (navigator.onLine === false) {
+      state.weather = prefs().weatherCache || null;
+      return Promise.resolve();
+    }
+    var geo = Promise.resolve({ lat: prefs().weatherLat, lon: prefs().weatherLon, name: place });
+    if (place) {
+      geo = fetch("https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(place) + "&count=1", { cache: "no-store" }).then(function (res) {
+        if (!res.ok) throw new Error("geo");
+        return res.json();
+      }).then(function (data) {
+        var hit = data && data.results && data.results[0];
+        if (!hit) throw new Error("nogeo");
+        prefs().weatherLat = hit.latitude;
+        prefs().weatherLon = hit.longitude;
+        return { lat: hit.latitude, lon: hit.longitude, name: hit.name };
+      });
+    }
+    return geo.then(function (loc) {
+      return fetch("https://api.open-meteo.com/v1/forecast?latitude=" + loc.lat + "&longitude=" + loc.lon + "&current=temperature_2m,weather_code&temperature_unit=" + unit, { cache: "no-store" }).then(function (res) {
+        if (!res.ok) throw new Error("wx");
+        return res.json();
+      }).then(function (data) {
+        var cur = data && data.current;
+        var info;
+        if (!cur) throw new Error("wx");
+        info = Model.weatherLabel(cur.weather_code);
+        state.weather = { temp: cur.temperature_2m, code: cur.weather_code, icon: info.icon, label: info.label, at: Date.now() };
+        prefs().weatherCache = state.weather;
+        scheduleSave();
+      });
+    }).catch(function () {
+      state.weather = prefs().weatherCache || null;
+    });
+  }
+
+  function loadGis() {
+    return new Promise(function (resolve, reject) {
+      if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+        resolve();
+        return;
+      }
+      var s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.onload = function () { resolve(); };
+      s.onerror = function () { reject(new Error("gis")); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function googleFetch(path) {
+    return fetch("https://www.googleapis.com/calendar/v3" + path, {
+      headers: { Authorization: "Bearer " + state.googleToken }
+    }).then(function (res) {
+      if (res.status === 401) {
+        state.googleToken = "";
+        throw new Error("Google sign-in expired. Connect again.");
+      }
+      if (!res.ok) throw new Error("Google Calendar returned " + res.status + ".");
+      return res.json();
+    });
+  }
+
+  function googleEventToLocal(item, calId) {
+    var start = item.start || {};
+    var end = item.end || {};
+    var allDay = !!start.date;
+    var startDate = allDay ? parseYMD(start.date) : null;
+    var startDt = !allDay && start.dateTime ? new Date(start.dateTime) : null;
+    var endDt = !allDay && end.dateTime ? new Date(end.dateTime) : null;
+    var ev = {
+      id: uid("event"),
+      uid: item.iCalUID || item.id,
+      summary: item.summary || "(No title)",
+      description: item.description || "",
+      location: item.location || "",
+      status: String(item.status || "confirmed").toUpperCase(),
+      allDay: allDay,
+      utc: false,
+      tzid: null,
+      start: allDay
+        ? { y: startDate.y, m: startDate.m, d: startDate.d, hh: 0, mm: 0, ss: 0, allDay: true, utc: false, tzid: null }
+        : { y: startDt.getFullYear(), m: startDt.getMonth() + 1, d: startDt.getDate(), hh: startDt.getHours(), mm: startDt.getMinutes(), ss: 0, allDay: false, utc: false, tzid: null },
+      durationMs: allDay ? 0 : Math.max(0, (endDt && startDt ? endDt.getTime() - startDt.getTime() : 3600000)),
+      durationDays: 1,
+      rrule: null,
+      exdates: [],
+      rdates: [],
+      recurrenceId: null,
+      overrides: [],
+      calendarId: calId,
+      source: "feed",
+      isDemo: false,
+      peopleIds: [],
+      partialRule: false,
+      unresolvedTz: false
+    };
+    if (allDay && end.date) {
+      var endP = parseYMD(end.date);
+      if (endP && startDate) ev.durationDays = Math.max(1, daysBetween(startDate, endP));
+    }
+    return ev;
+  }
+
+  function pullGoogleCalendars() {
+    var timeMin = new Date(Date.now() - 7 * 86400000).toISOString();
+    var timeMax = new Date(Date.now() + 60 * 86400000).toISOString();
+    return googleFetch("/users/me/calendarList").then(function (list) {
+      var cals = (list.items || []).filter(function (c) { return c.selected !== false; }).slice(0, 8);
+      var jobs = cals.map(function (remote) {
+        var local = null;
+        state.data.calendars.forEach(function (c) {
+          if (c.source === "google-api" && c.remoteId === remote.id) local = c;
+        });
+        if (!local) {
+          local = makeCalendar(remote.summary || "Google calendar", "google-api", false);
+          local.remoteId = remote.id;
+          state.data.calendars.push(local);
+        }
+        local.name = remote.summary || local.name;
+        return googleFetch("/calendars/" + encodeURIComponent(remote.id) + "/events?singleEvents=true&orderBy=startTime&timeMin=" + encodeURIComponent(timeMin) + "&timeMax=" + encodeURIComponent(timeMax) + "&maxResults=250").then(function (payload) {
+          state.data.events = state.data.events.filter(function (ev) { return ev.calendarId !== local.id; });
+          (payload.items || []).forEach(function (item) {
+            if (item.status === "cancelled") return;
+            if (!(item.start && (item.start.date || item.start.dateTime))) return;
+            state.data.events.push(googleEventToLocal(item, local.id));
+          });
+          local.eventCount = (payload.items || []).length;
+          local.lastFetched = Date.now();
+          local.lastError = "";
+          local.lastStatus = "Copied " + local.eventCount + " events from Google Calendar. This sign-in lasts about an hour and is not the Calendar app on this iPad. Nothing is written back.";
+        });
+      });
+      return Promise.all(jobs);
+    });
+  }
+
+  function connectGoogle() {
+    var clientId = String(prefs().googleClientId || "").replace(/^\s+|\s+$/g, "");
+    if (!clientId) {
+      state.googleStatus = "Add a Google OAuth client ID in Settings first. Without it, use the secret iCal address or import a file. Home Board will not pretend a Google login is connected.";
+      paint();
+      return;
+    }
+    state.googleStatus = "Opening Google sign-in.";
+    paint();
+    loadGis().then(function () {
+      var client = window.google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: "https://www.googleapis.com/auth/calendar.readonly",
+        callback: function (resp) {
+          if (!resp || !resp.access_token) {
+            state.googleStatus = "Google did not return a token. Nothing was connected.";
+            paint();
+            return;
+          }
+          state.googleToken = resp.access_token;
+          state.googleTokenExp = Date.now() + ((resp.expires_in || 3600) * 1000);
+          pullGoogleCalendars().then(function () {
+            state.googleStatus = "Google Calendar copied to this iPad. The token stays in memory and expires in about an hour. This is not a live sync with the Calendar app.";
+            scheduleSave();
+            paint();
+          }).catch(function (err) {
+            state.googleStatus = err.message || "Google Calendar could not be read.";
+            paint();
+          });
+        }
+      });
+      client.requestAccessToken();
+    }).catch(function () {
+      state.googleStatus = "Google sign-in script could not load. Use the secret iCal address or import a file.";
+      paint();
+    });
+  }
+
   function clearDemo() {
     var demoCal = {};
     var localId;
     state.data.calendars.forEach(function (c) { if (c.isDemo) demoCal[c.id] = true; });
     state.data.calendars = state.data.calendars.filter(function (c) { return !c.isDemo; });
-    localId = ensureLocal(state.data);
+    localId = Model.ensureLocal(state.data);
     state.data.events.forEach(function (ev) {
       if (!ev.isDemo && demoCal[ev.calendarId]) ev.calendarId = localId;
     });
@@ -1538,12 +2121,19 @@
     state.data.people = state.data.people.filter(function (p) { return !p.isDemo; });
     state.data.todos = state.data.todos.filter(function (t) { return !t.isDemo; });
     state.data.lists = state.data.lists.filter(function (l) { return !l.isDemo; });
+    state.data.chores = state.data.chores.filter(function (c) { return !c.isDemo; });
+    state.data.rewards = state.data.rewards.filter(function (r) { return !r.isDemo; });
+    state.data.meals = state.data.meals.filter(function (m) { return !m.isDemo; });
+    state.data.recipes = state.data.recipes.filter(function (r) { return !r.isDemo; });
     if (!state.data.lists.length) {
-      state.data.lists.push(makeList("Chores", false), makeList("Grocery", false));
+      state.data.lists.push(makeList("Grocery", false), makeList("To-Do", false));
     }
     state.data.todos.forEach(function (todo) {
       if (!listById(todo.listId)) todo.listId = state.data.lists[0].id;
       if (todo.personId && !personById(todo.personId)) todo.personId = "";
+    });
+    state.data.chores.forEach(function (chore) {
+      if (chore.personId && !personById(chore.personId)) chore.personId = "";
     });
     state.data.events.forEach(function (ev) {
       if (ev.peopleIds) ev.peopleIds = ev.peopleIds.filter(function (id) { return personById(id); });
@@ -1555,6 +2145,7 @@
       state.data.overlays[key] = (state.data.overlays[key] || []).filter(function (id) { return personById(id); });
     });
     prefs().activeListId = state.data.lists[0].id;
+    prefs().sampleDismissed = true;
     if (prefs().personFilter !== "all" && !personById(prefs().personFilter)) prefs().personFilter = "all";
     state.sheet = null;
     setFlash("Sample data cleared. Calendars you added are still here.");
@@ -1568,6 +2159,7 @@
       if (ev.peopleIds) ev.peopleIds = ev.peopleIds.filter(function (pid) { return pid !== id; });
     });
     state.data.todos.forEach(function (todo) { if (todo.personId === id) todo.personId = ""; });
+    state.data.chores.forEach(function (chore) { if (chore.personId === id) chore.personId = ""; });
     state.data.calendars.forEach(function (cal) { if (cal.personId === id) cal.personId = ""; });
     var key;
     for (key in state.data.overlays) {
@@ -1651,6 +2243,13 @@
   function refreshCalendar(cal) {
     var url;
     if (!cal || cal.source === "local") return Promise.resolve();
+    if (cal.source === "google-api") {
+      if (!state.googleToken || Date.now() > state.googleTokenExp) {
+        cal.lastError = "Google sign-in expired. Connect again from Settings. The last copied events are still here.";
+        return Promise.resolve();
+      }
+      return pullGoogleCalendars();
+    }
     url = window.HomeBoardICS.normalizeFeedUrl(cal.url || "");
     if (!url) {
       cal.lastError = cal.source === "file"
@@ -1711,8 +2310,8 @@
     var now = Date.now();
     var minutes = prefs().refreshMinutes || 15;
     state.data.calendars.forEach(function (cal) {
-      if (cal.source !== "url" || !cal.url || cal.enabled === false) return;
-      if (!cal.lastFetched || now - cal.lastFetched > minutes * 60000) jobs.push(refreshCalendar(cal));
+      if (cal.enabled === false) return;
+      if (cal.source === "url" && cal.url && (!cal.lastFetched || now - cal.lastFetched > minutes * 60000)) jobs.push(refreshCalendar(cal));
     });
     if (!jobs.length) return Promise.resolve();
     return Promise.all(jobs).then(function () {
@@ -1766,14 +2365,7 @@
 
   function exportBackup() {
     var blob = new Blob([JSON.stringify(state.data)], { type: "application/json" });
-    var a = document.createElement("a");
-    var url = URL.createObjectURL(blob);
-    a.href = url;
-    a.download = "home-board-backup.json";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    downloadBlob(blob, "home-board-backup.json");
     setFlash("Backup ready. It contains any secret calendar links stored on this iPad.");
     paint();
   }
@@ -1796,7 +2388,7 @@
         paint();
         return;
       }
-      state.data = normalizeData(data);
+      state.data = Model.normalizeData(data);
       state.sheet = null;
       setFlash("Backup restored on this iPad.");
       scheduleSave();
@@ -1839,7 +2431,7 @@
     } else if (kind === "delete-cal") {
       state.data.events = state.data.events.filter(function (ev) { return ev.calendarId !== id; });
       state.data.calendars = state.data.calendars.filter(function (c) { return c.id !== id; });
-      ensureLocal(state.data);
+      Model.ensureLocal(state.data);
       setFlash("Calendar removed from this iPad. The source calendar was not changed.");
     } else if (kind === "delete-person") {
       dropPerson(id);
@@ -1851,15 +2443,56 @@
       if (!state.data.lists.length) state.data.lists.push(makeList("List", false));
       if (prefs().activeListId === id) prefs().activeListId = state.data.lists[0].id;
       setFlash((list ? list.name : "List") + " deleted.");
+    } else if (kind === "delete-chore") {
+      state.data.chores = state.data.chores.filter(function (c) { return c.id !== id; });
+      setFlash("Chore deleted.");
+    } else if (kind === "delete-reward") {
+      state.data.rewards = state.data.rewards.filter(function (r) { return r.id !== id; });
+      setFlash("Reward deleted.");
+    } else if (kind === "delete-recipe") {
+      state.data.recipes = state.data.recipes.filter(function (r) { return r.id !== id; });
+      setFlash("Recipe deleted.");
+    } else if (kind === "delete-photo") {
+      state.data.photos = state.data.photos.filter(function (p) { return p.id !== id; });
+      window.HomeBoardDB.photoDelete(id);
+      if (state.photoUrls[id]) {
+        URL.revokeObjectURL(state.photoUrls[id]);
+        delete state.photoUrls[id];
+      }
+      setFlash("Photo deleted from this iPad.");
     }
     state.sheet = null;
     scheduleSave();
     paint();
   }
 
+  function markActive() {
+    state.lastActive = Date.now();
+    if (state.idleOn) {
+      state.idleOn = false;
+      paint();
+    }
+  }
+
+  function maybeIdle() {
+    var wait;
+    if (!prefs().idlePhotos || !state.data.photos.length || state.sheet) return;
+    wait = (prefs().idleMinutes || 5) * 60000;
+    if (!state.idleOn && Date.now() - state.lastActive > wait) {
+      state.idleOn = true;
+      idleIndex = 0;
+      paint();
+    } else if (state.idleOn) {
+      idleIndex += 1;
+      paint();
+    }
+  }
+
   function onAction(action, el) {
     var id = el.getAttribute("data-id") || "";
     var view = el.getAttribute("data-view") || "";
+    markActive();
+    if (action === "set-section") { setSection(el.getAttribute("data-section") || "calendar"); return; }
     if (action === "set-view") { setView(view); return; }
     if (action === "prev") { step(-1); return; }
     if (action === "next") { step(1); return; }
@@ -1870,15 +2503,13 @@
       paint();
       return;
     }
-    if (action === "add-current") {
-      if (prefs().view === "tasks") {
-        var input = document.getElementById("quick-title");
-        if (input) input.focus();
-        return;
-      }
-      openEventForm(null, null);
+    if (action === "toggle-today") {
+      prefs().todayHidden = !prefs().todayHidden;
+      scheduleSave();
+      paint();
       return;
     }
+    if (action === "add-current") { openEventForm(null, null); return; }
     if (action === "add-at") {
       openEventForm(null, { date: el.getAttribute("data-date"), hour: +el.getAttribute("data-hour") || 9 });
       return;
@@ -1917,16 +2548,21 @@
       paint();
       return;
     }
-    if (action === "confirm-delete-event" || action === "confirm-delete-todo" || action === "confirm-delete-cal" || action === "confirm-delete-person" || action === "confirm-delete-list" || action === "confirm-clear-demo") {
+    if (action.indexOf("confirm-") === 0 && action !== "confirm-yes") {
       var map = {
         "confirm-delete-event": ["Delete this event?", "It will be removed from this iPad only.", "Delete", "delete-event"],
         "confirm-delete-todo": ["Delete this item?", "It will be removed from this iPad.", "Delete", "delete-todo"],
         "confirm-delete-cal": ["Remove this calendar?", "Events copied from it are deleted on this iPad. Google or iCloud is not changed.", "Remove", "delete-cal"],
         "confirm-delete-person": ["Remove this person?", "They are taken off events and chores on this iPad.", "Remove", "delete-person"],
         "confirm-delete-list": ["Delete this list?", "Its items are deleted with it.", "Delete", "delete-list"],
-        "confirm-clear-demo": ["Clear the sample?", "Sample people, events, chores, and grocery items are removed. Calendars you added stay.", "Clear sample", "clear-demo"]
+        "confirm-clear-demo": ["Clear the sample?", "Sample people, events, chores, meals, recipes, and list items are removed. Calendars you added stay.", "Clear sample", "clear-demo"],
+        "confirm-delete-chore": ["Delete this chore?", "It will be removed from this iPad.", "Delete", "delete-chore"],
+        "confirm-delete-reward": ["Delete this reward?", "It will be removed from this iPad.", "Delete", "delete-reward"],
+        "confirm-delete-recipe": ["Delete this recipe?", "Meal slots that used it keep the name.", "Delete", "delete-recipe"],
+        "confirm-delete-photo": ["Delete this photo?", "It will be removed from this iPad.", "Delete", "delete-photo"]
       };
       var spec = map[action];
+      if (!spec) return;
       state.sheet = { type: "confirm", title: spec[0], body: spec[1], yes: spec[2], confirmAction: spec[3], confirmId: id };
       paint();
       return;
@@ -1938,24 +2574,9 @@
       runConfirm(kind, cid);
       return;
     }
-    if (action === "open-calendars") {
-      state.sheet = { type: "calendars" };
-      paint();
-      return;
-    }
-    if (action === "open-settings") {
-      state.settingsDraft = {
-        weekStart: String(prefs().weekStart),
-        refreshMinutes: String(prefs().refreshMinutes),
-        showSeconds: prefs().showSeconds ? "yes" : "no",
-        proxyPrefix: prefs().proxyPrefix || ""
-      };
-      state.sheet = { type: "settings" };
-      paint();
-      return;
-    }
+    if (action === "open-calendars") { state.sheet = { type: "calendars" }; paint(); return; }
     if (action === "dismiss-install") { prefs().installDismissed = true; scheduleSave(); paint(); return; }
-    if (action === "set-list") { prefs().activeListId = id; scheduleSave(); paint(); return; }
+    if (action === "dismiss-sample") { prefs().sampleDismissed = true; scheduleSave(); paint(); return; }
     if (action === "toggle-todo") { toggleTodo(id); return; }
     if (action === "edit-todo") {
       state.sheet = { type: "todo", id: id, fields: null, error: "" };
@@ -1963,14 +2584,55 @@
       paint();
       return;
     }
-    if (action === "clear-checked") {
-      state.data.todos = state.data.todos.filter(function (t) {
-        return !(t.listId === prefs().activeListId && t.done && !t.repeat);
-      });
+    if (action === "add-chore") { state.sheet = { type: "chore", id: "", fields: null, error: "" }; paint(); return; }
+    if (action === "edit-chore") { state.sheet = { type: "chore", id: id, fields: null, error: "" }; paint(); return; }
+    if (action === "toggle-chore") { toggleChoreDay(id, ymd(state.now)); return; }
+    if (action === "toggle-chore-day") { toggleChoreDay(id, el.getAttribute("data-date")); return; }
+    if (action === "add-reward") { state.sheet = { type: "reward", id: "", fields: null, error: "" }; paint(); return; }
+    if (action === "edit-reward") { state.sheet = { type: "reward", id: id, fields: null, error: "" }; paint(); return; }
+    if (action === "redeem-reward") { redeemReward(id, el.getAttribute("data-person")); return; }
+    if (action === "unredeem") { unredeem(id); return; }
+    if (action === "add-recipe") { state.sheet = { type: "recipe", id: "", edit: true, fields: null, error: "" }; paint(); return; }
+    if (action === "open-recipe") { state.sheet = { type: "recipe", id: id, edit: false }; paint(); return; }
+    if (action === "edit-recipe") { state.sheet = { type: "recipe", id: id, edit: true, fields: null, error: "" }; paint(); return; }
+    if (action === "recipe-to-grocery") { sendRecipeToGrocery(id); return; }
+    if (action === "open-meal") {
+      state.sheet = { type: "meal", date: el.getAttribute("data-date"), slot: el.getAttribute("data-slot"), edit: false, fields: null };
+      paint();
+      return;
+    }
+    if (action === "edit-meal") { state.sheet.edit = true; paint(); return; }
+    if (action === "clear-meal") {
+      state.data.meals = state.data.meals.filter(function (m) { return !(m.date === state.sheet.date && m.slot === state.sheet.slot); });
+      state.sheet = null;
       scheduleSave();
       paint();
       return;
     }
+    if (action === "open-photo") { state.sheet = { type: "photo", id: id }; paint(); return; }
+    if (action === "toggle-idle") {
+      prefs().idlePhotos = !prefs().idlePhotos;
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "wake-idle") { markActive(); return; }
+    if (action === "add-group") { state.sheet = { type: "group", listId: id }; paint(); return; }
+    if (action === "share-list") {
+      var one = listById(id);
+      if (one) shareText(one.name, listText(one));
+      return;
+    }
+    if (action === "share-lists") {
+      shareText("Home Board lists", state.data.lists.map(listText).join("\n\n"));
+      return;
+    }
+    if (action === "share-recipe") {
+      var recipe = recipeById(id);
+      if (recipe) shareText(recipe.title, recipe.title + "\n\n" + (recipe.ingredients || []).join("\n") + "\n\n" + (recipe.directions || ""));
+      return;
+    }
+    if (action === "import-notes") { state.sheet = { type: "notes-import" }; paint(); return; }
     if (action === "refresh-cal") {
       var cal = calendarById(id);
       refreshCalendar(cal).then(function () { scheduleSave(); paint(); });
@@ -1983,8 +2645,8 @@
       return;
     }
     if (action === "toggle-cal") {
-      var one = calendarById(id);
-      if (one) one.enabled = one.enabled === false;
+      var oneCal = calendarById(id);
+      if (oneCal) oneCal.enabled = oneCal.enabled === false;
       scheduleSave();
       paint();
       return;
@@ -2001,33 +2663,132 @@
     }
     if (action === "wake") { requestWake(); return; }
     if (action === "export-backup") { exportBackup(); return; }
+    if (action === "export-ics") { exportIcs(null); return; }
+    if (action === "add-to-apple") {
+      var localEv = eventById(id);
+      if (localEv) exportIcs(localEv);
+      return;
+    }
+    if (action === "google-connect") { connectGoogle(); return; }
   }
 
   function onSubmit(action, form) {
     if (action === "save-event") { captureAll(); saveEventForm(); return; }
     if (action === "save-todo") { captureAll(); saveTodoForm(); return; }
-    if (action === "quick-add") {
+    if (action === "save-chore") {
       captureAll();
-      var title = String(state.quick.title || "").replace(/^\s+|\s+$/g, "");
-      var titleInput = document.getElementById("quick-title");
-      if (!title) return;
-      if (titleInput) titleInput.value = "";
-      var todo = {
+      var cf = state.sheet.fields || readForm(form);
+      var ctitle = String(cf.title || "").replace(/^\s+|\s+$/g, "");
+      var chore = state.sheet.id ? choreById(state.sheet.id) : null;
+      if (!ctitle) { state.sheet.error = "Add a title."; paint(); return; }
+      if (!cf.personId) { state.sheet.error = "Choose a person."; paint(); return; }
+      chore = chore || { id: uid("chore"), completions: {}, days: [0, 1, 2, 3, 4, 5, 6], isDemo: false };
+      chore.title = ctitle;
+      chore.personId = cf.personId;
+      chore.stars = Math.max(1, parseInt(cf.stars, 10) || 1);
+      if (!state.sheet.id) state.data.chores.push(chore);
+      state.sheet = null;
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "save-reward") {
+      captureAll();
+      var rf = state.sheet.fields || readForm(form);
+      var rtitle = String(rf.title || "").replace(/^\s+|\s+$/g, "");
+      var reward = state.sheet.id ? rewardById(state.sheet.id) : null;
+      if (!rtitle) { state.sheet.error = "Add a title."; paint(); return; }
+      reward = reward || { id: uid("reward"), isDemo: false };
+      reward.title = rtitle;
+      reward.stars = Math.max(1, parseInt(rf.stars, 10) || 1);
+      if (!state.sheet.id) state.data.rewards.push(reward);
+      state.sheet = null;
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "save-recipe") {
+      captureAll();
+      var recf = state.sheet.fields || readForm(form);
+      var title = String(recf.title || "").replace(/^\s+|\s+$/g, "");
+      var recipe = state.sheet.id ? recipeById(state.sheet.id) : null;
+      if (!title) { state.sheet.error = "Add a title."; paint(); return; }
+      recipe = recipe || { id: uid("recipe"), isDemo: false };
+      recipe.title = title;
+      recipe.category = recf.category || "";
+      recipe.ingredients = String(recf.ingredients || "").split(/\n/).map(function (line) { return line.replace(/^\s+|\s+$/g, ""); }).filter(Boolean);
+      recipe.directions = recf.directions || "";
+      if (!state.sheet.id) state.data.recipes.push(recipe);
+      state.sheet = { type: "recipe", id: recipe.id, edit: false };
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "save-meal") {
+      captureAll();
+      var mf = state.sheet.fields || readForm(form);
+      var recipePick = mf.recipeId ? recipeById(mf.recipeId) : null;
+      var mealTitle = String(mf.title || "").replace(/^\s+|\s+$/g, "") || (recipePick ? recipePick.title : "");
+      var meal = mealFor(state.sheet.date, state.sheet.slot);
+      if (!mealTitle) { setFlash("Choose a recipe or type a name."); paint(); return; }
+      if (!meal) {
+        meal = { id: uid("meal"), date: state.sheet.date, slot: state.sheet.slot, isDemo: false };
+        state.data.meals.push(meal);
+      }
+      meal.recipeId = recipePick ? recipePick.id : "";
+      meal.title = mealTitle;
+      state.sheet = null;
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "save-notes-import") {
+      var nf = readForm(form);
+      var lines = String(nf.text || "").split(/\n/);
+      var listId = nf.listId || prefs().activeListId;
+      var count = 0;
+      lines.forEach(function (line) {
+        var item = line.replace(/^\s*[-*]\s*/, "").replace(/^\s+|\s+$/g, "");
+        if (!item) return;
+        state.data.todos.push({ id: uid("todo"), listId: listId, title: item, notes: "", done: false, personId: "", due: "", repeat: "", groupId: "", isDemo: false });
+        count++;
+      });
+      state.sheet = null;
+      setFlash(count ? "Added " + count + " items from the pasted note." : "Nothing to add.");
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "save-group") {
+      var gname = String(form.elements.name.value || "").replace(/^\s+|\s+$/g, "");
+      var glist = listById(form.getAttribute("data-id"));
+      if (gname && glist) {
+        glist.groups = glist.groups || [];
+        glist.groups.push(Model.makeGroup(gname));
+      }
+      state.sheet = null;
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "add-list-item") {
+      var itemTitle = String(form.elements.title.value || "").replace(/^\s+|\s+$/g, "");
+      var itemList = form.getAttribute("data-id");
+      if (!itemTitle) return;
+      state.data.todos.push({
         id: uid("todo"),
-        listId: prefs().activeListId,
-        title: title,
+        listId: itemList,
+        title: itemTitle,
         notes: "",
         done: false,
-        personId: state.quick.personId || (prefs().personFilter !== "all" ? prefs().personFilter : ""),
-        due: state.quick.due || "",
-        repeat: state.quick.repeat || "",
+        personId: prefs().personFilter !== "all" ? prefs().personFilter : "",
+        due: "",
+        repeat: "",
+        groupId: "",
         isDemo: false
-      };
-      if (todo.repeat && !todo.due) todo.due = ymd(state.now);
-      state.data.todos.push(todo);
-      state.quick.title = "";
-      state.focusQuick = true;
-      setFlash("Added " + title + ".");
+      });
+      state.listDrafts[itemList] = "";
+      if (form.elements.title) form.elements.title.value = "";
       scheduleSave();
       paint();
       return;
@@ -2092,13 +2853,25 @@
     }
     if (action === "save-settings") {
       captureAll();
-      var draft = state.settingsDraft || {};
+      var draft = state.settingsDraft || settingsDraftFromPrefs();
+      var placeChanged = (draft.weatherPlace || "") !== (prefs().weatherPlace || "") || (draft.weatherUnit || "") !== (prefs().weatherUnit || "");
       prefs().weekStart = draft.weekStart === "1" ? 1 : 0;
       prefs().refreshMinutes = parseInt(draft.refreshMinutes, 10) || 15;
       prefs().showSeconds = draft.showSeconds !== "no";
       prefs().proxyPrefix = draft.proxyPrefix || "";
+      prefs().familyName = String(draft.familyName || "").replace(/^\s+|\s+$/g, "") || "Home Board";
+      prefs().weatherPlace = String(draft.weatherPlace || "").replace(/^\s+|\s+$/g, "");
+      prefs().weatherUnit = draft.weatherUnit === "celsius" ? "celsius" : "fahrenheit";
+      prefs().idlePhotos = draft.idlePhotos === "yes";
+      prefs().idleMinutes = parseInt(draft.idleMinutes, 10) || 5;
+      prefs().googleClientId = String(draft.googleClientId || "").replace(/^\s+|\s+$/g, "");
+      if (placeChanged) {
+        prefs().weatherLat = null;
+        prefs().weatherLon = null;
+      }
       setFlash("Settings saved on this iPad.");
       scheduleSave();
+      lookupWeather().then(function () { paint(); });
       paint();
     }
   }
@@ -2116,16 +2889,23 @@
 
   function boot() {
     window.HomeBoardDB.load().then(function (stored) {
-      state.data = normalizeData(stored && stored.version ? stored : seed());
+      state.data = Model.normalizeData(stored && stored.version ? stored : Model.seed());
       state.anchor = ymd(new Date());
       state.online = navigator.onLine !== false;
-      var hashed = viewFromHash();
-      if (hashed) prefs().view = hashed;
-      else if (!location.hash) location.replace("#" + prefs().view);
+      state.settingsDraft = settingsDraftFromPrefs();
+      var hashed = hashSection();
+      var raw = String(location.hash || "").replace("#", "");
+      if (Model.CAL_VIEWS[raw]) {
+        prefs().section = "calendar";
+        prefs().view = raw;
+      } else if (hashed) prefs().section = hashed;
+      else if (!location.hash) location.replace("#" + prefs().section);
+      if (prefs().weatherCache) state.weather = prefs().weatherCache;
       scheduleSave();
       paint();
       registerSW();
       refreshDue();
+      lookupWeather().then(function () { requestPaint(); });
     }).catch(function (err) {
       showBoot("Home Board could not open saved data. " + (err && err.message ? err.message : ""));
     });
@@ -2138,13 +2918,27 @@
   window.addEventListener("resize", setVH);
   window.addEventListener("orientationchange", function () { setTimeout(setVH, 250); });
   window.addEventListener("hashchange", function () {
-    var v = viewFromHash();
-    if (!v || !state.data || prefs().view === v) return;
-    prefs().view = v;
+    var v = hashSection();
+    var raw = String(location.hash || "").replace("#", "");
+    if (!state.data) return;
+    if (Model.CAL_VIEWS[raw]) {
+      prefs().section = "calendar";
+      prefs().view = raw;
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (!v || prefs().section === v) return;
+    prefs().section = v;
+    if (v === "settings") state.settingsDraft = settingsDraftFromPrefs();
     scheduleSave();
     paint();
   });
-  window.addEventListener("online", function () { state.online = true; requestPaint(); });
+  window.addEventListener("online", function () {
+    state.online = true;
+    lookupWeather().then(function () { requestPaint(); });
+    requestPaint();
+  });
   window.addEventListener("offline", function () { state.online = false; requestPaint(); });
   window.addEventListener("pagehide", function () {
     if (state.data) window.HomeBoardDB.save(state.data);
@@ -2155,14 +2949,19 @@
       state.now = new Date();
       updateClock();
       refreshDue();
+      lookupWeather().then(function () { requestPaint(); });
       if (state.wakeLock === null && state.wakeMessage.indexOf("Display lock is on") === 0) requestWake();
     }
   });
   document.addEventListener("keydown", function (e) {
+    markActive();
     if ((e.key === "Escape" || e.keyCode === 27) && state.sheet) {
       state.sheet = null;
       paint();
     }
+  });
+  ["pointerdown", "touchstart", "mousedown"].forEach(function (name) {
+    document.addEventListener(name, markActive, true);
   });
   setInterval(function () {
     var prev = state.now;
@@ -2173,12 +2972,17 @@
     if (ymd(prev) !== ymd(state.now)) {
       if (state.anchor === ymd(prev)) state.anchor = ymd(state.now);
       if (!state.sheet) paint();
-    } else if (prev.getMinutes() !== state.now.getMinutes() && !state.sheet) paint();
+    } else if (prev.getMinutes() !== state.now.getMinutes() && !state.sheet && !state.idleOn) paint();
     if (state.now.getSeconds() === 0) refreshDue();
   }, 1000);
+  weatherTimer = setInterval(function () {
+    lookupWeather().then(function () { requestPaint(); });
+  }, 30 * 60000);
+  idleTimer = setInterval(maybeIdle, 15000);
 
   root.addEventListener("click", function (e) {
     var node = e.target;
+    markActive();
     while (node && node !== root) {
       if (node.getAttribute && node.getAttribute("data-action")) {
         onAction(node.getAttribute("data-action"), node);
@@ -2199,6 +3003,7 @@
     if (!t || !t.getAttribute) return;
     if (t.getAttribute("data-action") === "import-file") importFile(t);
     if (t.id === "backup-file") importBackup(t);
+    if (t.id === "photo-file") addPhotos(t);
     if (t.getAttribute("data-action") === "cal-person") {
       var cal = calendarById(t.getAttribute("data-id"));
       if (cal) cal.personId = t.value;
@@ -2208,6 +3013,6 @@
     if (t.name === "allDay") { captureAll(); paint(); }
   });
 
-  if (!window.HomeBoardICS || !window.HomeBoardDB) showBoot("Home Board could not load its scripts. Reload the page.");
+  if (!window.HomeBoardICS || !window.HomeBoardDB || !window.HomeBoardModel) showBoot("Home Board could not load its scripts. Reload the page.");
   else boot();
 })();

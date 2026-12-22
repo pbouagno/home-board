@@ -1,11 +1,12 @@
 /* Offline shell for Home Board. Calendar feeds are never cached here. */
-var CACHE = "home-board-v2";
+var CACHE = "home-board-v3";
 var FILES = [
   "./",
   "./index.html",
   "./css/app.css",
   "./js/ics.js",
   "./js/db.js",
+  "./js/model.js",
   "./js/app.js",
   "./manifest.webmanifest",
   "./icons/icon-180.png",
