@@ -4,7 +4,7 @@ A shared family board for an iPad that stays on a counter or wall. It is a stati
 
 Open it in Safari, then use Share → Add to Home Screen and launch it from that icon. Set Auto-Lock to Never if the screen should stay on. The page also tries the Wake Lock API when the browser has it.
 
-The bottom bar opens Calendar, Chores, Rewards, Meals, Lists, Recipes, Photos, and Settings. Calendar feeds are managed from Settings.
+A left rail in landscape, and a compact bar in portrait, opens Home, Calendar, Lists, Tasks, Rewards, Meals, Recipes, Photos, Sleep, and Settings. Home is the landing screen: a week calendar, today's tasks, and lists. Calendar feeds are managed from Settings. Sleep shows a dim clock; tap it to return.
 
 ## Run it at home
 
@@ -132,7 +132,7 @@ Each person has a muted color, used as a bar on events and as the top of chore a
 
 Local events are added on the calendar named This iPad. Edit and delete change that copy only. Repeating local events are edited as the whole series.
 
-Chores sit in a column per person. Checking a chore for a day awards its stars. The day circles show which days of the current week were completed. Rewards spend those stars. Redeeming shows a confirmation with Unredeem.
+Tasks sit in a column per person, with Up for Grabs first for unassigned work anyone can claim. Checking a task for a day awards its stars. Rewards spend those stars. A reward shows a star progress bar until the person has enough, then a Redeem button. Redeeming shows a confirmation with Unredeem.
 
 The meal plan is a week of Breakfast, Lunch, Dinner, and Dessert/Snack. A filled slot opens the recipe. Recipes live in their own library and can send ingredients to the grocery list.
 

@@ -1,5 +1,5 @@
 /* Offline shell for Home Board. Calendar feeds are never cached here. */
-var CACHE = "home-board-v3";
+var CACHE = "home-board-v4";
 var FILES = [
   "./",
   "./index.html",

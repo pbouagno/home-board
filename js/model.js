@@ -19,11 +19,12 @@
     "#9BB0C4": "#67849A"
   };
   var SECTIONS = {
-    calendar: 1, chores: 1, rewards: 1, meals: 1, lists: 1, recipes: 1, photos: 1, settings: 1
+    home: 1, calendar: 1, lists: 1, tasks: 1, rewards: 1, meals: 1, recipes: 1, photos: 1, sleep: 1, settings: 1
   };
   var CAL_VIEWS = { day: 1, week: 1, month: 1, agenda: 1 };
   var MEAL_SLOTS = ["breakfast", "lunch", "dinner", "snack"];
-  var DATA_VERSION = 2;
+  var DATA_VERSION = 3;
+  var REWARD_ICONS = ["🍦", "🎬", "🌙", "🎲", "🎁", "⭐", "🍪", "🏞️"];
 
   function pad(n) {
     n = String(n);
@@ -89,14 +90,14 @@
 
   function defaultSettings(activeListId) {
     return {
-      section: "calendar",
-      view: "week",
+      section: "home",
+      view: "day",
       weekStart: 0,
       personFilter: "all",
       activeListId: activeListId || "",
       refreshMinutes: 15,
       proxyPrefix: "",
-      showSeconds: true,
+      showSeconds: false,
       installDismissed: false,
       sampleDismissed: false,
       familyName: "Home Board",
@@ -108,7 +109,10 @@
       todayHidden: false,
       idlePhotos: false,
       idleMinutes: 5,
-      googleClientId: ""
+      googleClientId: "",
+      taskView: "day",
+      sleepReturn: "home",
+      homeWidgets: { calendar: true, tasks: true, lists: true }
     };
   }
 
@@ -168,6 +172,7 @@
     };
     data.recipes = (data.recipes || []).concat([salmon, oats, wraps, apples]);
     data.chores = (data.chores || []).concat([
+      { id: uid("chore"), title: "Wash laundry", personId: "", stars: 1, days: [0, 1, 2, 3, 4, 5, 6], completions: {}, isDemo: true },
       { id: uid("chore"), title: "Brush teeth", personId: paul, stars: 1, days: [0, 1, 2, 3, 4, 5, 6], completions: {}, isDemo: true },
       { id: uid("chore"), title: "Make bed", personId: paul, stars: 1, days: [0, 1, 2, 3, 4, 5, 6], completions: {}, isDemo: true },
       { id: uid("chore"), title: "Feed the cat", personId: alex, stars: 2, days: [0, 1, 2, 3, 4, 5, 6], completions: {}, isDemo: true },
@@ -176,10 +181,10 @@
       { id: uid("chore"), title: "Pack lunch", personId: jordan, stars: 1, days: [1, 2, 3, 4, 5], completions: {}, isDemo: true }
     ]);
     data.rewards = (data.rewards || []).concat([
-      { id: uid("reward"), title: "Ice cream", stars: 10, isDemo: true },
-      { id: uid("reward"), title: "Pick the movie", stars: 15, isDemo: true },
-      { id: uid("reward"), title: "Stay up 30 minutes", stars: 20, isDemo: true },
-      { id: uid("reward"), title: "New game night", stars: 25, isDemo: true }
+      { id: uid("reward"), title: "Ice cream", stars: 10, icon: "🍦", isDemo: true },
+      { id: uid("reward"), title: "Pick the movie", stars: 15, icon: "🎬", isDemo: true },
+      { id: uid("reward"), title: "Stay up 30 minutes", stars: 20, icon: "🌙", isDemo: true },
+      { id: uid("reward"), title: "New game night", stars: 25, icon: "🎲", isDemo: true }
     ]);
     data.meals = data.meals || [];
     for (i = 0; i < 7; i++) {
@@ -282,6 +287,13 @@
       "DTSTART:" + compactDate(today) + "T190000",
       "DTEND:" + compactDate(today) + "T200000",
       "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:demo-birthday@homeboard",
+      "SUMMARY:Jordan birthday",
+      "DTSTART;VALUE=DATE:" + compactDate(addDays(today, 12)),
+      "DTEND;VALUE=DATE:" + compactDate(addDays(today, 13)),
+      "RRULE:FREQ=YEARLY",
+      "END:VEVENT",
       "END:VCALENDAR"
     ].join("\r\n");
     parsed = ics.parseICS(icsText);
@@ -293,7 +305,8 @@
       "demo-dentist@homeboard": [pid("Jordan")],
       "demo-park@homeboard": [pid("Paul"), pid("Sam")],
       "demo-grandma@homeboard": allIds,
-      "demo-library@homeboard": [pid("Alex")]
+      "demo-library@homeboard": [pid("Alex")],
+      "demo-birthday@homeboard": [pid("Jordan")]
     };
     events = parsed.events.map(function (ev) {
       ev.id = uid("event");
@@ -304,8 +317,8 @@
       return ev;
     });
     sample.eventCount = events.length;
-    grocery = makeList("Grocery", true);
-    todoList = makeList("To-Do", true);
+    grocery = makeList("Grocery List", true);
+    todoList = makeList("To-Do List", true);
     supplies = makeList("Supplies", true);
     dairy = makeGroup("Dairy");
     produce = makeGroup("Produce");
@@ -430,13 +443,15 @@
       s.section = "lists";
       s.view = "week";
     }
-    if (!SECTIONS[s.section]) s.section = "calendar";
-    if (!CAL_VIEWS[s.view]) s.view = "week";
+    if (s.section === "chores") s.section = "tasks";
+    if ((data.version || 1) < 3 && (!s.section || s.section === "calendar")) s.section = "home";
+    if (!SECTIONS[s.section]) s.section = "home";
+    if (!CAL_VIEWS[s.view]) s.view = "day";
     if (s.weekStart !== 0 && s.weekStart !== 1) s.weekStart = 0;
     if (!s.personFilter) s.personFilter = "all";
     if (!s.refreshMinutes) s.refreshMinutes = 15;
     if (s.proxyPrefix == null) s.proxyPrefix = "";
-    if (s.showSeconds == null) s.showSeconds = true;
+    if (s.showSeconds == null) s.showSeconds = false;
     if (s.installDismissed == null) s.installDismissed = false;
     if (s.sampleDismissed == null) s.sampleDismissed = false;
     if (!s.familyName) s.familyName = "Home Board";
@@ -448,6 +463,12 @@
     if (s.idlePhotos == null) s.idlePhotos = false;
     if (!s.idleMinutes) s.idleMinutes = 5;
     if (s.googleClientId == null) s.googleClientId = "";
+    if (s.taskView !== "week") s.taskView = "day";
+    if (!SECTIONS[s.sleepReturn] || s.sleepReturn === "sleep") s.sleepReturn = "home";
+    s.homeWidgets = s.homeWidgets || {};
+    if (s.homeWidgets.calendar == null) s.homeWidgets.calendar = true;
+    if (s.homeWidgets.tasks == null) s.homeWidgets.tasks = true;
+    if (s.homeWidgets.lists == null) s.homeWidgets.lists = true;
     data.lists.forEach(function (list) {
       list.groups = list.groups || [];
     });
@@ -458,10 +479,14 @@
       chore.completions = chore.completions || {};
       chore.days = chore.days && chore.days.length ? chore.days : [0, 1, 2, 3, 4, 5, 6];
       if (!chore.stars) chore.stars = 1;
+      if (chore.personId == null) chore.personId = "";
+    });
+    data.rewards.forEach(function (reward, idx) {
+      if (!reward.icon) reward.icon = REWARD_ICONS[idx % REWARD_ICONS.length];
     });
     ensureLocal(data);
     if (!data.lists.length) {
-      data.lists.push(makeList("Grocery", false), makeList("To-Do", false));
+      data.lists.push(makeList("Grocery List", false), makeList("To-Do List", false));
     }
     if (!s.activeListId || !listByIdFrom(data, s.activeListId)) s.activeListId = data.lists[0].id;
     if ((data.version || 1) < 2) migrateChoresList(data);
@@ -469,6 +494,59 @@
     if (demo && !hadExtras && !data.chores.length && !data.recipes.length) seedSampleExtras(data);
     data.version = DATA_VERSION;
     return data;
+  }
+
+  function choreOnDate(chore, date) {
+    if (!chore || !date) return false;
+    return (chore.days || [0, 1, 2, 3, 4, 5, 6]).indexOf(date.getDay()) !== -1;
+  }
+
+  function choreDoneOn(chore, key) {
+    return !!(chore && chore.completions && chore.completions[key]);
+  }
+
+  function choreRepeatLabel(chore) {
+    var days = (chore && chore.days) || [];
+    if (days.length === 7) return "Daily";
+    if (days.length === 5 && days.indexOf(1) !== -1 && days.indexOf(5) !== -1 && days.indexOf(0) === -1 && days.indexOf(6) === -1) return "Weekdays";
+    if (days.length === 1) return "Weekly";
+    if (days.length) return "Weekly";
+    return "Daily";
+  }
+
+  function choreLateDays(chore, today) {
+    var i, day, key, seen = false;
+    if (!chore || !today) return 0;
+    for (key in (chore.completions || {})) {
+      if (Object.prototype.hasOwnProperty.call(chore.completions, key) && chore.completions[key]) seen = true;
+    }
+    if (!seen) return 0;
+    for (i = 1; i <= 14; i++) {
+      day = addDays(today, -i);
+      if (!choreOnDate(chore, day)) continue;
+      key = ymd(day);
+      if (!choreDoneOn(chore, key)) return i;
+      return 0;
+    }
+    return 0;
+  }
+
+  function choresFor(chores, personId, date) {
+    return (chores || []).filter(function (chore) {
+      if (String(chore.personId || "") !== String(personId || "")) return false;
+      return choreOnDate(chore, date);
+    });
+  }
+
+  function daysUntil(fromDate, toDate) {
+    var a = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate()).getTime();
+    var b = new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate()).getTime();
+    return Math.round((b - a) / 86400000);
+  }
+
+  function looksLikeCountdown(summary) {
+    var text = String(summary || "").toLowerCase();
+    return text.indexOf("birthday") !== -1 || text.indexOf("countdown") !== -1 || text.indexOf("anniversary") !== -1;
   }
 
   function weatherLabel(code) {
@@ -492,6 +570,7 @@
     CAL_VIEWS: CAL_VIEWS,
     MEAL_SLOTS: MEAL_SLOTS,
     DATA_VERSION: DATA_VERSION,
+    REWARD_ICONS: REWARD_ICONS,
     uid: uid,
     ymd: ymd,
     addDays: addDays,
@@ -507,6 +586,13 @@
     normalizeData: normalizeData,
     ensureLocal: ensureLocal,
     hasDemo: hasDemo,
-    weatherLabel: weatherLabel
+    weatherLabel: weatherLabel,
+    choreOnDate: choreOnDate,
+    choreDoneOn: choreDoneOn,
+    choreRepeatLabel: choreRepeatLabel,
+    choreLateDays: choreLateDays,
+    choresFor: choresFor,
+    daysUntil: daysUntil,
+    looksLikeCountdown: looksLikeCountdown
   };
 });

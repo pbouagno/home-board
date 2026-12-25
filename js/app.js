@@ -11,13 +11,15 @@
   var PALETTE = Model.PALETTE;
   var HOUR = 56;
   var SECTIONS = [
+    ["home", "Home"],
     ["calendar", "Calendar"],
-    ["chores", "Chores"],
+    ["lists", "Lists"],
+    ["tasks", "Tasks"],
     ["rewards", "Rewards"],
     ["meals", "Meals"],
-    ["lists", "Lists"],
     ["recipes", "Recipes"],
     ["photos", "Photos"],
+    ["sleep", "Sleep"],
     ["settings", "Settings"]
   ];
   var MEAL_LABEL = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner", snack: "Dessert/Snack" };
@@ -52,7 +54,13 @@
     lastActive: Date.now(),
     googleToken: "",
     googleTokenExp: 0,
-    googleStatus: ""
+    googleStatus: "",
+    fabOpen: false,
+    filterOpen: false,
+    listMenuId: "",
+    taskPage: 0,
+    timer: { total: 300, left: 300, running: false, endsAt: 0 },
+    claimId: ""
   };
 
   function esc(s) {
@@ -102,7 +110,7 @@
   }
 
   function prefs() { return state.data.settings; }
-  function section() { return prefs().section || "calendar"; }
+  function section() { return prefs().section || "home"; }
 
   function anchorDate() {
     return parseDate(state.anchor) || new Date();
@@ -322,6 +330,7 @@
         inst.peopleIds = peopleOf(ev);
         inst.source = ev.source;
         inst.isDemo = !!ev.isDemo;
+        inst.rrule = ev.rrule || inst.rrule || null;
         if (!matchesPerson(inst.peopleIds)) return;
         out.push(inst);
       });
@@ -497,14 +506,84 @@
 
   function navIcon(name) {
     var common = ' viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+    if (name === "home") return "<svg" + common + '><path d="M4 11.5L12 4l8 7.5"></path><path d="M6 10.5V20h12v-9.5"></path></svg>';
     if (name === "calendar") return "<svg" + common + '><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M3 10h18M8 3v4M16 3v4"></path></svg>';
-    if (name === "chores") return "<svg" + common + '><path d="M9 6h11M9 12h11M9 18h11"></path><path d="M4 6l1.2 1.2L7.5 5M4 12l1.2 1.2L7.5 11M4 18l1.2 1.2L7.5 17"></path></svg>';
+    if (name === "tasks" || name === "chores") return "<svg" + common + '><path d="M9 6h11M9 12h11M9 18h11"></path><path d="M4 6l1.2 1.2L7.5 5M4 12l1.2 1.2L7.5 11M4 18l1.2 1.2L7.5 17"></path></svg>';
     if (name === "rewards") return "<svg" + common + '><path d="M12 3l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 15.9 7.2 18l.9-5.4L4.2 8.7l5.4-.8z"></path></svg>';
     if (name === "meals") return "<svg" + common + '><path d="M4 11h16v2a6 6 0 0 1-6 6h-4a6 6 0 0 1-6-6v-2z"></path><path d="M8 11V6M12 11V4M16 11V7"></path></svg>';
     if (name === "lists") return "<svg" + common + '><path d="M8 6h13M8 12h13M8 18h13"></path><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"></path></svg>';
     if (name === "recipes") return "<svg" + common + '><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 0-3 3V4z"></path><path d="M8 8h8M8 12h8"></path></svg>';
     if (name === "photos") return "<svg" + common + '><rect x="3" y="5" width="18" height="14" rx="2"></rect><circle cx="9" cy="10" r="1.6"></circle><path d="M21 16l-5-5-8 8"></path></svg>';
+    if (name === "sleep") return "<svg" + common + '><path d="M15 4.5A7.5 7.5 0 1 0 19.5 15 6 6 0 0 1 15 4.5z"></path></svg>';
     return "<svg" + common + '><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>';
+  }
+
+  function personInitial(person) {
+    var name = person && person.name ? String(person.name) : "";
+    return name ? name.charAt(0).toUpperCase() : "";
+  }
+
+  function eventColor(ids) {
+    var p = ids && ids.length ? personById(ids[0]) : null;
+    return safeColor(p ? p.color : "#5E7C94");
+  }
+
+  function headerDateLabel() {
+    return DAY_SHORT[state.now.getDay()] + ", " + MONTHS[state.now.getMonth()].slice(0, 3) + " " + state.now.getDate();
+  }
+
+  function formatTimer(sec) {
+    sec = Math.max(0, Math.round(sec || 0));
+    return pad(Math.floor(sec / 60)) + ":" + pad(sec % 60);
+  }
+
+  function widgets() {
+    return prefs().homeWidgets || { calendar: true, tasks: true, lists: true };
+  }
+
+  function findCountdown() {
+    var start = new Date(state.now.getFullYear(), state.now.getMonth(), state.now.getDate());
+    var items = collect(rangeBetween(start, addDays(start, 400)));
+    var i, inst, day, best = null, bestDays = 9999, days;
+    for (i = 0; i < items.length; i++) {
+      inst = items[i];
+      if (!Model.looksLikeCountdown(inst.summary) && !(inst.rrule && inst.rrule.freq === "YEARLY")) continue;
+      day = inst.allDay ? parseDate(inst.startDate) : new Date(inst.startUtc);
+      if (!day) continue;
+      days = Model.daysUntil(start, day);
+      if (days < 0) continue;
+      if (days < bestDays) {
+        bestDays = days;
+        best = { summary: inst.summary, days: days };
+      }
+    }
+    return best;
+  }
+
+  function weekDaysFrom(d) {
+    var start = startOfWeek(d, prefs().weekStart);
+    var days = [];
+    var i;
+    for (i = 0; i < 7; i++) days.push(addDays(start, i));
+    return days;
+  }
+
+  function dayEvents(day) {
+    var instances = collect(rangeBetween(day, addDays(day, 1)));
+    return onDay(instances, day, true).concat(onDay(instances, day, false));
+  }
+
+  function listOpenCount(list) {
+    return state.data.todos.filter(function (t) { return t.listId === list.id && !t.done; }).length;
+  }
+
+  function namedList(kind) {
+    var i, name, want = String(kind || "").toLowerCase();
+    for (i = 0; i < state.data.lists.length; i++) {
+      name = String(state.data.lists[i].name || "").toLowerCase();
+      if (name.indexOf(want) !== -1) return state.data.lists[i];
+    }
+    return state.data.lists[0] || null;
   }
 
   function renderNotes() {
@@ -527,18 +606,54 @@
 
   function renderHeader() {
     var clock = formatClock(state.now);
-    var todayStart = new Date(state.now.getFullYear(), state.now.getMonth(), state.now.getDate());
-    var todayItems = collect(rangeBetween(todayStart, addDays(todayStart, 1)));
     var weather = state.weather || prefs().weatherCache;
-    var html = '<header class="topbar"><div class="brand"><h1>' + esc(prefs().familyName || "Home Board") + "</h1>";
-    html += "<p>" + esc(section() === "calendar" ? "Family calendar" : SECTIONS.filter(function (s) { return s[0] === section(); })[0][1]) + "</p></div>";
+    var name = section();
+    var useFamily = name === "home" || name === "calendar";
+    var html = '<header class="topbar"><div class="brand">';
+    html += "<h1>" + esc(useFamily ? (prefs().familyName || "Home Board") : headerDateLabel()) + "</h1>";
+    html += '<span class="when" id="clock-time">' + esc(clock.core.replace(/^0/, "") + " " + clock.ap) + "</span>";
     if (weather && weather.temp != null) {
       html += '<div class="weather" title="' + esc(weather.label || "") + '">' + weatherIcon(weather.icon) + "<span>" + esc(String(Math.round(weather.temp))) + "°</span></div>";
     }
-    html += '<div class="clockbox"><div><span id="clock-time" class="clock-time">' + esc(clock.core) + '</span><span id="clock-suffix" class="clock-suffix">' + esc(clock.ap) + "</span></div>";
-    html += '<div id="clock-date" class="clock-date">' + esc(DAYS[state.now.getDay()] + " " + state.now.getDate() + " " + MONTHS[state.now.getMonth()]) + "</div>";
-    if (section() === "calendar") html += '<div id="next-pill" class="next-pill">' + esc(nextPill(todayItems)) + "</div>";
+    html += '</div><div class="header-actions">';
+    html += '<button type="button" class="btn" data-action="open-timer">Timer</button>';
+    if (name === "home") html += '<button type="button" class="btn" data-action="open-customize">Customize</button>';
+    if (name === "calendar") {
+      html += '<div class="view-switch">';
+      [["day", "Day"], ["week", "Week"], ["month", "Month"]].forEach(function (item) {
+        html += '<button type="button" class="btn' + (prefs().view === item[0] ? " on" : "") + '" data-action="set-view" data-view="' + item[0] + '">' + item[1] + "</button>";
+      });
+      html += "</div>";
+    }
+    if (name === "tasks") {
+      html += '<div class="view-switch">';
+      html += '<button type="button" class="btn' + (prefs().taskView !== "week" ? " on" : "") + '" data-action="set-task-view" data-view="day">Day</button>';
+      html += '<button type="button" class="btn' + (prefs().taskView === "week" ? " on" : "") + '" data-action="set-task-view" data-view="week">Week</button>';
+      html += "</div>";
+    }
+    if (name === "calendar" || name === "lists" || name === "tasks" || name === "rewards") {
+      html += '<button type="button" class="btn' + (state.filterOpen ? " on" : "") + '" data-action="toggle-filter">Filter</button>';
+    }
+    if (name === "calendar" || name === "tasks" || name === "meals") {
+      html += '<div class="stepper"><button type="button" class="btn" data-action="prev" aria-label="Previous">&lt;</button>';
+      html += '<button type="button" class="btn" data-action="jump-today">Today</button>';
+      html += '<button type="button" class="btn" data-action="next" aria-label="Next">&gt;</button></div>';
+    }
     html += "</div></header>";
+    if (name === "calendar") {
+      var count = findCountdown();
+      if (count) {
+        html += '<div class="countdown-pill">' + esc(count.summary) + " · " + (count.days === 0 ? "today" : count.days + (count.days === 1 ? " day" : " days")) + "</div>";
+      }
+    }
+    if (state.filterOpen && (name === "calendar" || name === "lists" || name === "tasks" || name === "rewards")) {
+      html += '<div class="compact-row">';
+      html += chip("all", "All", prefs().personFilter === "all", "");
+      state.data.people.forEach(function (p) {
+        html += chip(p.id, p.name, prefs().personFilter === p.id, p.color);
+      });
+      html += "</div>";
+    }
     html += '<div class="flash" aria-live="polite">' + esc(state.flash) + "</div>";
     return html;
   }
@@ -549,21 +664,152 @@
   }
 
   function renderCalendarBar() {
-    var views = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["agenda", "Agenda"]];
-    var html = '<div class="compact-row" role="toolbar" aria-label="Calendar controls">';
-    views.forEach(function (item) {
-      var on = prefs().view === item[0] ? " on" : "";
-      html += '<button type="button" class="btn' + on + '" data-action="set-view" data-view="' + item[0] + '">' + item[1] + "</button>";
+    return "";
+  }
+
+  function eventPillHtml(inst, compact) {
+    var who = inst.peopleIds && inst.peopleIds.length ? personById(inst.peopleIds[0]) : null;
+    var when = inst.allDay ? "All day" : formatTime(new Date(inst.startUtc));
+    var cls = compact ? "event-pill" : "event-bar";
+    return '<button type="button" class="' + cls + '" style="background:' + eventColor(inst.peopleIds) + '" data-action="open-event" data-id="' + esc(inst.eventId) + '" data-wall="' + esc(inst.wall || "") + '">' +
+      '<span><span class="t">' + esc(inst.summary) + '</span><span class="m">' + esc(when) + "</span></span>" +
+      (who ? '<span class="who">' + esc(personInitial(who)) + "</span>" : "") + "</button>";
+  }
+
+  function renderMiniMonth(selected) {
+    var d = selected || anchorDate();
+    var start = startOfWeek(new Date(d.getFullYear(), d.getMonth(), 1), prefs().weekStart);
+    var html = '<div class="mini-month"><h2>' + esc(MONTHS[d.getMonth()] + " " + d.getFullYear()) + '</h2><div class="mini-grid">';
+    var i, day;
+    for (i = 0; i < 7; i++) html += '<div class="hd">' + DAY_SHORT[(prefs().weekStart + i) % 7] + "</div>";
+    for (i = 0; i < 42; i++) {
+      day = addDays(start, i);
+      html += '<button type="button" class="mini-day' + (day.getMonth() === d.getMonth() ? "" : " is-out") +
+        (ymd(day) === ymd(state.now) ? " is-today" : "") +
+        (ymd(day) === ymd(d) ? " is-selected" : "") +
+        '" data-action="pick-day" data-date="' + ymd(day) + '">' + day.getDate() + "</button>";
+    }
+    return html + "</div></div>";
+  }
+
+  function renderDayView() {
+    var day = anchorDate();
+    var items = dayEvents(day);
+    var title = ymd(day) === ymd(state.now) ? "Today" : DAYS[day.getDay()] + " " + day.getDate() + " " + MONTHS[day.getMonth()];
+    var html = '<div class="day-layout">' + renderMiniMonth(day) + '<div class="day-agenda" data-scroll><h2>' + esc(title) + "</h2>";
+    if (!items.length) html += '<p class="today-empty">Nothing scheduled.</p>';
+    items.forEach(function (inst) { html += eventPillHtml(inst, false); });
+    html += "</div></div>";
+    return html;
+  }
+
+  function renderHomeCalendar() {
+    var days = weekDaysFrom(anchorDate());
+    var nextStart = addDays(days[0], 7);
+    var html = '<section class="home-card home-cal"><div class="home-card-head"><h2>CALENDAR</h2>';
+    html += '<button type="button" class="btn" data-action="set-section" data-section="calendar">Week</button>';
+    html += '<div class="stepper"><button type="button" class="btn" data-action="prev">&lt;</button><button type="button" class="btn" data-action="jump-today">Today</button><button type="button" class="btn" data-action="next">&gt;</button></div></div>';
+    html += '<div class="week-board">';
+    days.forEach(function (day, idx) {
+      if (idx === 7) return;
+      var items = dayEvents(day);
+      var today = ymd(day) === ymd(state.now);
+      html += '<div class="week-cell' + (today ? " is-today" : "") + '"><h3>' + DAY_SHORT[day.getDay()] + " ";
+      html += today ? '<span class="today-num">' + day.getDate() + "</span>" : day.getDate();
+      html += '</h3><div class="count">' + items.length + (items.length === 1 ? " event" : " events") + "</div>";
+      items.slice(0, 4).forEach(function (inst) { html += eventPillHtml(inst, true); });
+      html += "</div>";
     });
-    html += '<button type="button" class="btn" data-action="prev">Prev</button><button type="button" class="btn" data-action="jump-today">Today</button><button type="button" class="btn" data-action="next">Next</button>';
-    html += '<span class="range-label">' + esc(rangeText()) + "</span>";
-    html += chip("all", "All", prefs().personFilter === "all", "");
-    state.data.people.forEach(function (p) {
-      html += chip(p.id, p.name, prefs().personFilter === p.id, p.color);
+    html += '<div class="week-cell next-week"><h3>Next Week</h3><div class="count">' + MONTHS[nextStart.getMonth()].slice(0, 3) + " " + nextStart.getDate() + " – " + addDays(nextStart, 6).getDate() + "</div>";
+    html += '<button type="button" class="btn" data-action="next">Open next week</button></div>';
+    html += "</div></section>";
+    return html;
+  }
+
+  function taskMeta(chore, day) {
+    var late = Model.choreLateDays(chore, day || state.now);
+    if (late > 0 && !Model.choreDoneOn(chore, ymd(day || state.now))) {
+      return { text: late + (late === 1 ? " day late" : " days late"), late: true };
+    }
+    return { text: Model.choreRepeatLabel(chore), late: false };
+  }
+
+  function taskCardHtml(chore, day) {
+    var key = ymd(day || state.now);
+    var done = Model.choreDoneOn(chore, key);
+    var meta = taskMeta(chore, day || state.now);
+    var html = '<article class="task-card' + (done ? " is-done" : "") + '">';
+    html += '<button type="button" class="todo-main" data-action="edit-chore" data-id="' + esc(chore.id) + '"><span class="t">' + esc(chore.title) + '</span><span class="m' + (meta.late ? " is-late" : "") + '">' + esc(meta.text) + "</span></button>";
+    if (!chore.personId) html += '<button type="button" class="btn" data-action="claim-chore" data-id="' + esc(chore.id) + '">Claim</button>';
+    html += '<button type="button" class="round-check' + (done ? " is-on" : "") + '" data-action="toggle-chore" data-id="' + esc(chore.id) + '" aria-label="' + esc((done ? "Undo " : "Check ") + chore.title) + '"></button></article>';
+    return html;
+  }
+
+  function tasksOnDay(personId, day) {
+    return Model.choresFor(state.data.chores, personId, day).filter(function (chore) {
+      if (prefs().personFilter !== "all" && personId && prefs().personFilter !== personId) return false;
+      return true;
     });
-    html += '<span class="compact-spacer"></span>';
-    html += '<button type="button" class="btn" data-action="toggle-today">' + (prefs().todayHidden ? "Show today" : "Hide today") + "</button>";
-    html += '<button type="button" class="btn white" data-action="add-current">Add event</button></div>';
+  }
+
+  function progressLabel(list, day) {
+    var key = ymd(day);
+    var done = 0;
+    list.forEach(function (chore) { if (Model.choreDoneOn(chore, key)) done += 1; });
+    return done + "/" + list.length;
+  }
+
+  function renderHomeTasks() {
+    var day = state.now;
+    var cols = [{ id: "", name: "Up for Grabs", color: "#5E7C94" }].concat(state.data.people);
+    var pageSize = 2;
+    var start = Math.max(0, Math.min(state.taskPage, Math.max(0, cols.length - pageSize)));
+    var shown = cols.slice(start, start + pageSize);
+    var html = '<section class="home-card"><div class="home-card-head"><h2>TODAY\'S TASKS</h2>';
+    html += '<button type="button" class="btn" data-action="task-page" data-dir="-1">&lt;</button>';
+    html += '<button type="button" class="btn" data-action="task-page" data-dir="1">&gt;</button></div><div class="task-mini">';
+    shown.forEach(function (person) {
+      var list = tasksOnDay(person.id, day);
+      html += '<div class="task-mini-col"><div class="col-head-row"><span class="avatar" style="background:' + safeColor(person.color) + '">' + esc(person.id ? personInitial(person) : "★") + "</span><div><strong>" + esc(person.name) + '</strong><div class="meta">✓ ' + progressLabel(list, day) + "</div></div></div>";
+      if (!list.length) html += '<div class="grabs-empty"><div class="face">☺</div><p>Nothing to do today.</p></div>';
+      list.forEach(function (chore) { html += taskCardHtml(chore, day); });
+      html += "</div>";
+    });
+    html += "</div></section>";
+    return html;
+  }
+
+  function homeListHtml(list) {
+    if (!list) return "";
+    var items = state.data.todos.filter(function (t) { return t.listId === list.id; }).sort(function (a, b) {
+      return todoRank(a) < todoRank(b) ? -1 : 1;
+    });
+    var html = '<div class="home-list"><div class="list-head"><strong>' + esc(list.name) + '</strong><span class="count-badge">' + listOpenCount(list) + "</span></div>";
+    html += '<form class="list-add" data-action="add-list-item" data-id="' + esc(list.id) + '"><input name="title" type="text" maxlength="140" placeholder="Add item" aria-label="Add item to ' + esc(list.name) + '" value="' + esc(state.listDrafts[list.id] || "") + '"></form>';
+    items.slice(0, 6).forEach(function (todo) { html += listItemHtml(todo, true, true); });
+    return html + "</div>";
+  }
+
+  function renderHomeLists() {
+    var grocery = namedList("grocery");
+    var todo = namedList("to-do") || namedList("todo") || state.data.lists[1] || grocery;
+    var html = '<section class="home-card"><div class="home-card-head"><h2>LISTS</h2></div><div class="home-lists">';
+    html += homeListHtml(grocery);
+    if (todo && grocery && todo.id !== grocery.id) html += homeListHtml(todo);
+    html += "</div></section>";
+    return html;
+  }
+
+  function renderHome() {
+    var w = widgets();
+    var html = '<div class="home-dash">';
+    if (w.calendar !== false) html += renderHomeCalendar();
+    if (w.tasks !== false) html += renderHomeTasks();
+    if (w.lists !== false) html += renderHomeLists();
+    if (w.calendar === false && w.tasks === false && w.lists === false) {
+      html += '<div class="empty"><h2>Home is empty</h2><p>Turn a widget back on with Customize.</p></div>';
+    }
+    html += "</div>";
     return html;
   }
 
@@ -733,29 +979,44 @@
     return days;
   }
 
-  function renderChores() {
-    var days = weekDays();
-    var html = '<div class="compact-row"><button type="button" class="btn white" data-action="add-chore">Add chore</button></div>';
-    html += '<div class="columns">';
-    if (!state.data.people.length) html += '<div class="empty"><h2>Add people first</h2><p>Chores are grouped by person. Add people in Settings.</p></div>';
-    state.data.people.forEach(function (person) {
-      var chores = state.data.chores.filter(function (c) { return c.personId === person.id; });
-      html += '<section class="person-col" style="--person:' + safeColor(person.color) + '"><div class="col-head"><h2>' + esc(person.name) + '</h2><div class="meta">' + chores.length + " chore" + (chores.length === 1 ? "" : "s") + " · " + (person.stars || 0) + ((person.stars || 0) === 1 ? " star" : " stars") + "</div></div><div class=\"col-body\">";
-      if (!chores.length) html += '<p class="today-empty">No chores yet.</p>';
-      chores.forEach(function (chore) {
-        var todayKey = ymd(state.now);
-        var doneToday = !!chore.completions[todayKey];
-        html += '<article class="chore-card' + (doneToday ? " is-done" : "") + '"><button type="button" class="todo-main" data-action="edit-chore" data-id="' + esc(chore.id) + '"><span class="t">' + esc(chore.title) + '</span><span class="stars">' + esc(String(chore.stars || 1)) + " star" + ((chore.stars || 1) === 1 ? "" : "s") + "</span></button>";
+  function renderTaskColumn(person, day, weekMode) {
+    var days = weekDaysFrom(day);
+    var list = weekMode
+      ? state.data.chores.filter(function (c) { return String(c.personId || "") === String(person.id || ""); })
+      : tasksOnDay(person.id, day);
+    var html = '<section class="person-col" style="--person:' + safeColor(person.color) + '"><div class="col-head"><div class="col-head-row">';
+    html += '<span class="avatar">' + esc(person.id ? personInitial(person) : "★") + "</span><div><h2>" + esc(person.name) + '</h2><div class="meta">✓ ' + progressLabel(weekMode ? list : list, day) + "</div></div></div></div><div class=\"col-body\">";
+    if (!person.id && !list.length) {
+      html += '<div class="grabs-empty"><div class="face">☺</div><p>Chores anyone can tackle.</p><button type="button" class="btn" data-action="add-chore" data-person="">Add task</button></div>';
+    } else if (!list.length) html += '<p class="today-empty">No tasks today.</p>';
+    list.forEach(function (chore) {
+      if (weekMode) {
+        var todayKey = ymd(day);
+        var doneToday = Model.choreDoneOn(chore, todayKey);
+        html += '<article class="chore-card' + (doneToday ? " is-done" : "") + '"><button type="button" class="todo-main" data-action="edit-chore" data-id="' + esc(chore.id) + '"><span class="t">' + esc(chore.title) + '</span><span class="stars">' + esc(Model.choreRepeatLabel(chore)) + "</span></button>";
         html += '<div class="day-circles">';
-        days.forEach(function (day) {
-          var key = ymd(day);
-          var on = !!chore.completions[key];
-          var scheduled = (chore.days || []).indexOf(day.getDay()) !== -1;
-          html += '<button type="button" class="day-dot' + (on ? " on" : "") + '" data-action="toggle-chore-day" data-id="' + esc(chore.id) + '" data-date="' + key + '" aria-label="' + esc(chore.title + " " + DAY_SHORT[day.getDay()]) + '"' + (scheduled ? "" : " disabled") + ">" + DAY_LETTER[day.getDay()] + "</button>";
+        days.forEach(function (d) {
+          var key = ymd(d);
+          var on = Model.choreDoneOn(chore, key);
+          var scheduled = Model.choreOnDate(chore, d);
+          html += '<button type="button" class="day-dot' + (on ? " on" : "") + '" data-action="toggle-chore-day" data-id="' + esc(chore.id) + '" data-date="' + key + '" aria-label="' + esc(chore.title + " " + DAY_SHORT[d.getDay()]) + '"' + (scheduled ? "" : " disabled") + ">" + DAY_LETTER[d.getDay()] + "</button>";
         });
-        html += '</div><div class="chore-actions"><button type="button" class="btn' + (doneToday ? "" : " white") + '" data-action="toggle-chore" data-id="' + esc(chore.id) + '">' + (doneToday ? "Undo today" : "Check") + "</button></div></article>";
-      });
-      html += "</div></section>";
+        html += "</div></article>";
+      } else html += taskCardHtml(chore, day);
+    });
+    html += "</div></section>";
+    return html;
+  }
+
+  function renderChores() {
+    var day = anchorDate();
+    var weekMode = prefs().taskView === "week";
+    var html = '<div class="columns">';
+    html += renderTaskColumn({ id: "", name: "Up for Grabs", color: "#5E7C94" }, day, weekMode);
+    if (!state.data.people.length) html += '<div class="empty"><h2>Add people first</h2><p>Tasks are grouped by person. Add people in Settings.</p></div>';
+    state.data.people.forEach(function (person) {
+      if (prefs().personFilter !== "all" && prefs().personFilter !== person.id) return;
+      html += renderTaskColumn(person, day, weekMode);
     });
     html += "</div>";
     return html;
@@ -764,11 +1025,19 @@
   function renderRewards() {
     var html = '<div class="compact-row"><button type="button" class="btn white" data-action="add-reward">Add reward</button></div><div class="columns">';
     state.data.people.forEach(function (person) {
-      html += '<section class="person-col" style="--person:' + safeColor(person.color) + '"><div class="col-head"><h2>' + esc(person.name) + '</h2><div class="star-balance">' + (person.stars || 0) + ((person.stars || 0) === 1 ? " star" : " stars") + "</div></div><div class=\"col-body\">";
+      if (prefs().personFilter !== "all" && prefs().personFilter !== person.id) return;
+      html += '<section class="person-col" style="--person:' + safeColor(person.color) + '"><div class="col-head"><div class="col-head-row"><span class="avatar">' + esc(personInitial(person)) + "</span><div><h2>" + esc(person.name) + '</h2><div class="star-balance">★ ' + (person.stars || 0) + "</div></div></div></div><div class=\"col-body\">";
       state.data.rewards.forEach(function (reward) {
-        html += '<article class="reward-card"><span class="t">' + esc(reward.title) + '</span><span class="stars">' + esc(String(reward.stars || 0)) + " stars</span>";
-        html += '<div class="chore-actions"><button type="button" class="btn white" data-action="redeem-reward" data-id="' + esc(reward.id) + '" data-person="' + esc(person.id) + '">Redeem</button>';
-        html += '<button type="button" class="btn" data-action="edit-reward" data-id="' + esc(reward.id) + '">Edit</button></div></article>';
+        var cost = reward.stars || 0;
+        var have = person.stars || 0;
+        var pct = cost ? Math.max(0, Math.min(100, Math.round(have * 100 / cost))) : 100;
+        html += '<article class="reward-card"><div class="reward-icon">' + esc(reward.icon || "⭐") + '</div><span class="t">' + esc(reward.title) + "</span>";
+        if (have >= cost) {
+          html += '<button type="button" class="redeem-pill" data-action="redeem-reward" data-id="' + esc(reward.id) + '" data-person="' + esc(person.id) + '">Redeem ★ ' + cost + "</button>";
+        } else {
+          html += '<div class="star-bar"><i style="width:' + pct + '%"></i></div><span class="stars">★ ' + have + "/" + cost + "</span>";
+        }
+        html += '<div class="chore-actions"><button type="button" class="btn" data-action="edit-reward" data-id="' + esc(reward.id) + '">Edit</button></div></article>';
       });
       if (!state.data.rewards.length) html += '<p class="today-empty">Add a reward to redeem with stars.</p>';
       html += "</div></section>";
@@ -812,22 +1081,27 @@
   }
 
   function groceryList() {
-    var i;
-    for (i = 0; i < state.data.lists.length; i++) {
-      if (String(state.data.lists[i].name || "").toLowerCase() === "grocery") return state.data.lists[i];
-    }
-    return state.data.lists[0] || null;
+    return namedList("grocery");
   }
 
   function renderLists() {
-    var html = '<div class="compact-row"><form class="inline-form" data-action="add-list" style="margin:0"><input name="name" type="text" maxlength="40" placeholder="New list" aria-label="New list name"><button class="btn" type="submit">Add list</button></form>';
-    html += '<button type="button" class="btn" data-action="share-lists">Share lists</button><button type="button" class="btn" data-action="import-notes">Paste from Notes</button></div>';
-    html += '<div class="columns">';
+    var html = '<div class="columns">';
     state.data.lists.forEach(function (list) {
       var items = state.data.todos.filter(function (t) { return t.listId === list.id; }).sort(function (a, b) {
         return todoRank(a) < todoRank(b) ? -1 : 1;
       });
-      html += '<section class="list-col"><div class="col-head"><h2>' + esc(list.name) + '</h2><div class="meta">' + items.filter(function (t) { return !t.done; }).length + " open</div></div><div class=\"col-body\">";
+      html += '<section class="list-col"><div class="col-head"><div class="list-head"><h2>' + esc(list.name) + '</h2><span class="count-badge">' + listOpenCount(list) + '</span>';
+      html += '<button type="button" class="icon-btn" data-action="list-menu" data-id="' + esc(list.id) + '" aria-label="List menu">...</button></div>';
+      if (state.listMenuId === list.id) {
+        html += '<div class="menu-pop"><button type="button" class="btn" data-action="share-list" data-id="' + esc(list.id) + '">Share</button>';
+        html += '<button type="button" class="btn" data-action="copy-list" data-id="' + esc(list.id) + '">Copy</button>';
+        html += '<button type="button" class="btn" data-action="import-notes">Paste</button>';
+        html += '<button type="button" class="btn" data-action="clear-completed" data-id="' + esc(list.id) + '">Clear completed</button>';
+        html += '<button type="button" class="btn" data-action="add-group" data-id="' + esc(list.id) + '">Add group</button>';
+        if (state.data.lists.length > 1) html += '<button type="button" class="btn" data-action="confirm-delete-list" data-id="' + esc(list.id) + '">Delete list</button>';
+        html += "</div>";
+      }
+      html += '</div><form class="list-add" data-action="add-list-item" data-id="' + esc(list.id) + '"><input name="title" type="text" maxlength="140" placeholder="Add item" aria-label="Add item to ' + esc(list.name) + '" value="' + esc(state.listDrafts[list.id] || "") + '"></form><div class="col-body">';
       var grouped = {};
       var ungrouped = [];
       items.forEach(function (todo) {
@@ -838,25 +1112,23 @@
       });
       (list.groups || []).forEach(function (group) {
         html += '<div class="group-label">' + esc(group.name) + "</div>";
-        (grouped[group.id] || []).forEach(function (todo) { html += listItemHtml(todo); });
+        (grouped[group.id] || []).forEach(function (todo) { html += listItemHtml(todo, true); });
       });
       if (ungrouped.length && (list.groups || []).length) html += '<div class="group-label">Other</div>';
-      ungrouped.forEach(function (todo) { html += listItemHtml(todo); });
+      ungrouped.forEach(function (todo) { html += listItemHtml(todo, true); });
       if (!items.length) html += '<p class="today-empty">List is clear.</p>';
-      html += '</div><form class="list-add" data-action="add-list-item" data-id="' + esc(list.id) + '"><input name="title" type="text" maxlength="140" placeholder="Add item" aria-label="Add item to ' + esc(list.name) + '" value="' + esc(state.listDrafts[list.id] || "") + '"><button class="btn white" type="submit">Add</button></form>';
-      html += '<div class="col-foot"><button type="button" class="btn" data-action="add-group" data-id="' + esc(list.id) + '">Add group</button>';
-      html += '<button type="button" class="btn" data-action="share-list" data-id="' + esc(list.id) + '">Share</button>';
-      if (state.data.lists.length > 1) html += '<button type="button" class="btn" data-action="confirm-delete-list" data-id="' + esc(list.id) + '">Delete</button>';
       html += "</div></section>";
     });
     html += "</div>";
     return html;
   }
 
-  function listItemHtml(todo) {
+  function listItemHtml(todo, checkRight, compact) {
     var html = '<div class="list-item' + (todo.done ? " is-done" : "") + '">';
-    html += '<button type="button" class="check' + (todo.done ? " is-on" : "") + '" data-action="toggle-todo" data-id="' + esc(todo.id) + '" aria-pressed="' + (todo.done ? "true" : "false") + '"><span class="box"></span></button>';
-    html += '<button type="button" class="todo-main" data-action="edit-todo" data-id="' + esc(todo.id) + '"><span class="t">' + esc(todo.title) + '</span><span class="m">' + esc(todoMeta(todo) || "") + "</span></button></div>";
+    if (!checkRight) html += '<button type="button" class="check' + (todo.done ? " is-on" : "") + '" data-action="toggle-todo" data-id="' + esc(todo.id) + '" aria-pressed="' + (todo.done ? "true" : "false") + '"><span class="box"></span></button>';
+    html += '<button type="button" class="todo-main" data-action="edit-todo" data-id="' + esc(todo.id) + '"><span class="t">' + esc(todo.title) + "</span>" + (compact ? "" : '<span class="m">' + esc(todoMeta(todo) || "") + "</span>") + "</button>";
+    if (checkRight) html += '<button type="button" class="check' + (todo.done ? " is-on" : "") + '" data-action="toggle-todo" data-id="' + esc(todo.id) + '" aria-pressed="' + (todo.done ? "true" : "false") + '"><span class="box"></span></button>';
+    html += "</div>";
     return html;
   }
 
@@ -887,32 +1159,52 @@
     var d, start, i, days;
     if (view === "month") return renderMonth();
     if (view === "agenda") return renderAgenda();
-    if (view === "day") return renderWeekLike([anchorDate()]);
+    if (view === "day") return renderDayView();
     start = startOfWeek(anchorDate(), prefs().weekStart);
     days = [];
     for (i = 0; i < 7; i++) days.push(addDays(start, i));
     return renderWeekLike(days);
   }
 
+  function renderSleep() {
+    var clock = formatClock(state.now);
+    return '<div class="sleep-screen" data-action="wake-sleep"><div class="sleep-clock" id="sleep-clock">' + esc(clock.core.replace(/^0/, "") + " " + clock.ap) + '</div><div class="sleep-date" id="sleep-date">' + esc(DAYS[state.now.getDay()] + ", " + MONTHS[state.now.getMonth()] + " " + state.now.getDate()) + '</div><div class="hint">Tap to wake</div></div>';
+  }
+
   function renderSection() {
     var name = section();
-    if (name === "chores") return renderChores();
+    if (name === "home") return renderHome();
+    if (name === "tasks" || name === "chores") return renderChores();
     if (name === "rewards") return renderRewards();
     if (name === "meals") return renderMeals();
     if (name === "lists") return renderLists();
     if (name === "recipes") return renderRecipes();
     if (name === "photos") return renderPhotos();
     if (name === "settings") return renderSettingsPage();
-    return renderCalendarBar() + '<div class="layout"><aside class="today' + (prefs().todayHidden ? " is-hidden" : "") + '" aria-label="Today">' + renderToday() + '</aside><div class="main" id="main">' + renderCalendarView() + "</div></div>";
+    if (name === "sleep") return "";
+    return '<div class="main" id="main">' + renderCalendarView() + "</div>";
   }
 
   function renderNav() {
-    var html = '<nav class="bottom-nav" aria-label="Home Board sections">';
+    var html = '<nav class="side-nav" aria-label="Home Board sections">';
     SECTIONS.forEach(function (item) {
       var on = section() === item[0] ? " on" : "";
       html += '<button type="button" class="nav-btn' + on + '" data-action="set-section" data-section="' + item[0] + '" aria-pressed="' + (on ? "true" : "false") + '">' + navIcon(item[0]) + "<span>" + item[1] + "</span></button>";
     });
     return html + "</nav>";
+  }
+
+  function renderFab() {
+    var name = section();
+    if (name === "sleep" || name === "settings") return "";
+    var html = "";
+    if (state.fabOpen) {
+      html += '<div class="fab-menu"><button type="button" class="btn" data-action="fab-event">Event</button>';
+      html += '<button type="button" class="btn" data-action="fab-task">Task</button>';
+      html += '<button type="button" class="btn" data-action="fab-list">List item</button></div>';
+    }
+    html += '<button type="button" class="fab" data-action="toggle-fab" aria-label="Add">+</button>';
+    return html;
   }
 
   function field(name, fallback) {
@@ -946,7 +1238,54 @@
     if (state.sheet.type === "photo") return renderPhotoSheet();
     if (state.sheet.type === "notes-import") return renderNotesImport();
     if (state.sheet.type === "group") return renderGroupSheet();
+    if (state.sheet.type === "timer") return renderTimerSheet();
+    if (state.sheet.type === "customize") return renderCustomizeSheet();
+    if (state.sheet.type === "claim") return renderClaimSheet();
+    if (state.sheet.type === "quick-list") return renderQuickListSheet();
     return "";
+  }
+
+  function renderTimerSheet() {
+    var left = state.timer.running ? Math.max(0, Math.round((state.timer.endsAt - Date.now()) / 1000)) : state.timer.left;
+    var html = sheetHead("Timer");
+    html += '<div class="timer-readout" id="timer-readout">' + esc(formatTimer(left)) + "</div>";
+    html += '<div class="preset-row">';
+    [60, 180, 300, 600, 900, 1800].forEach(function (sec) {
+      html += '<button type="button" class="btn" data-action="timer-preset" data-sec="' + sec + '">' + (sec / 60) + " min</button>";
+    });
+    html += "</div>";
+    html += '<button type="button" class="btn white" data-action="timer-toggle">' + (state.timer.running ? "Pause" : "Start") + "</button>";
+    html += '<button type="button" class="btn" data-action="timer-reset">Reset</button></div></div>';
+    return html;
+  }
+
+  function renderCustomizeSheet() {
+    var w = widgets();
+    var html = sheetHead("Customize Home");
+    html += "<p>Choose which cards show on the Home screen.</p>";
+    html += '<label class="checkline"><input type="checkbox" data-action="toggle-widget" data-widget="calendar"' + (w.calendar !== false ? " checked" : "") + "><span>Calendar</span></label>";
+    html += '<label class="checkline"><input type="checkbox" data-action="toggle-widget" data-widget="tasks"' + (w.tasks !== false ? " checked" : "") + "><span>Today's tasks</span></label>";
+    html += '<label class="checkline"><input type="checkbox" data-action="toggle-widget" data-widget="lists"' + (w.lists !== false ? " checked" : "") + "><span>Lists</span></label>";
+    html += '<button type="button" class="btn" data-action="set-section" data-section="settings">Open Settings</button></div></div>';
+    return html;
+  }
+
+  function renderClaimSheet() {
+    var html = sheetHead("Claim task");
+    html += "<p>Who is taking this task?</p>";
+    state.data.people.forEach(function (p) {
+      html += '<button type="button" class="btn" data-action="claim-to" data-id="' + esc(state.sheet.choreId) + '" data-person="' + esc(p.id) + '">' + esc(p.name) + "</button>";
+    });
+    html += "</div></div>";
+    return html;
+  }
+
+  function renderQuickListSheet() {
+    var html = sheetHead("Add list item");
+    html += '<form data-action="quick-list-item"><div class="field"><label class="lbl">List</label>' + selectHtml("", "listId", prefs().activeListId, state.data.lists.map(function (l) { return { value: l.id, label: l.name }; })) + "</div>";
+    html += '<div class="field"><label class="lbl">Item</label><input name="title" type="text" maxlength="140"></div>';
+    html += '<button class="btn white" type="submit">Add item</button></form></div></div>';
+    return html;
   }
 
   function sheetHead(title) {
@@ -1070,7 +1409,7 @@
     if (state.sheet.error) html += '<p class="sheet-error">' + esc(state.sheet.error) + "</p>";
     html += '<form id="chore-form" data-action="save-chore">';
     html += '<div class="field"><label class="lbl">Title</label><input name="title" type="text" maxlength="140" value="' + esc(field("title", chore ? chore.title : "")) + '"></div>';
-    html += '<div class="form-row"><div class="field half"><label class="lbl">Person</label>' + selectHtml("", "personId", field("personId", chore ? chore.personId : (state.data.people[0] && state.data.people[0].id) || ""), personOptions("Choose")) + "</div>";
+    html += '<div class="form-row"><div class="field half"><label class="lbl">Person</label>' + selectHtml("", "personId", field("personId", chore ? chore.personId : (state.sheet.personId || "")), personOptions("Up for Grabs")) + "</div>";
     html += '<div class="field half"><label class="lbl">Stars</label><input name="stars" type="number" min="1" max="20" value="' + esc(field("stars", chore ? chore.stars : 1)) + '"></div></div>';
     html += '<button class="btn white" type="submit">Save chore</button>';
     if (chore) html += '<button type="button" class="btn" data-action="confirm-delete-chore" data-id="' + esc(chore.id) + '">Delete</button>';
@@ -1085,6 +1424,7 @@
     html += '<form id="reward-form" data-action="save-reward">';
     html += '<div class="field"><label class="lbl">Title</label><input name="title" type="text" maxlength="140" value="' + esc(field("title", reward ? reward.title : "")) + '"></div>';
     html += '<div class="field"><label class="lbl">Star cost</label><input name="stars" type="number" min="1" max="200" value="' + esc(field("stars", reward ? reward.stars : 10)) + '"></div>';
+    html += '<div class="field"><label class="lbl">Icon</label><input name="icon" type="text" maxlength="4" value="' + esc(field("icon", reward ? reward.icon : "⭐")) + '"></div>';
     html += '<button class="btn white" type="submit">Save reward</button>';
     if (reward) html += '<button type="button" class="btn" data-action="confirm-delete-reward" data-id="' + esc(reward.id) + '">Delete</button>';
     html += "</form></div></div>";
@@ -1263,7 +1603,7 @@
     html += "<h3>Weather</h3><p>Weather comes from Open-Meteo, which a static page can read without a secret key. If the iPad is offline, the last reading stays, or the weather hides.</p>";
     html += '<div class="form-row"><div class="field half"><label class="lbl" for="weather-place">Town or city</label><input id="weather-place" form="settings-form" name="weatherPlace" type="text" maxlength="80" value="' + esc(draft.weatherPlace || "") + '"></div>';
     html += '<div class="field half"><label class="lbl">Units</label>' + selectHtml("", "weatherUnit", draft.weatherUnit, [{ value: "fahrenheit", label: "Fahrenheit" }, { value: "celsius", label: "Celsius" }], "", 'form="settings-form"') + "</div></div>";
-    html += '<h3>People</h3><p>Colors mark whose event, chore, or reward column it is. The rest of the board stays cream and warm charcoal.</p>';
+    html += '<h3>People</h3><p>Colors mark whose event, task, or reward column it is. The rest of the board stays cream and warm charcoal.</p>';
     state.data.people.forEach(function (p) {
       html += '<div class="person-row"><i class="swatch" style="background:' + safeColor(p.color) + '"></i><span>' + esc(p.name) + (p.isDemo ? " · Sample" : "") + " · " + (p.stars || 0) + ' stars</span><button type="button" class="btn" data-action="confirm-delete-person" data-id="' + esc(p.id) + '">Remove</button></div><div class="people-picks">';
       PALETTE.forEach(function (color) {
@@ -1342,8 +1682,9 @@
   }
 
   function renderApp() {
+    if (section() === "sleep") return renderSleep() + renderSheet() + renderIdle();
     var body = '<div class="board" id="main">' + renderSection() + "</div>";
-    return renderNotes() + renderHeader() + '<div class="stage">' + body + "</div>" + renderNav() + renderSheet() + renderIdle();
+    return renderNav() + '<div class="workspace">' + renderNotes() + renderHeader() + '<div class="stage">' + body + "</div>" + renderFab() + "</div>" + renderSheet() + renderIdle();
   }
 
   function readForm(form) {
@@ -1432,7 +1773,7 @@
     root.setAttribute("data-section", section());
     next = document.querySelector("[data-scroll]");
     if (next) {
-      if (restore === null && section() === "calendar" && (prefs().view === "day" || prefs().view === "week")) next.scrollTop = Math.max(0, state.now.getHours() - 1) * HOUR;
+      if (restore === null && section() === "calendar" && prefs().view === "week") next.scrollTop = 7 * HOUR;
       else if (restore !== null) next.scrollTop = restore;
     }
     nextOverlay = document.querySelector(".overlay");
@@ -1488,9 +1829,18 @@
     timeEl = document.getElementById("clock-time");
     suffixEl = document.getElementById("clock-suffix");
     dateEl = document.getElementById("clock-date");
-    if (timeEl) timeEl.textContent = clock.core;
+    if (timeEl) timeEl.textContent = clock.core.replace(/^0/, "") + " " + clock.ap;
     if (suffixEl) suffixEl.textContent = clock.ap;
     if (dateEl) dateEl.textContent = DAYS[state.now.getDay()] + " " + state.now.getDate() + " " + MONTHS[state.now.getMonth()];
+    timeEl = document.getElementById("sleep-clock");
+    dateEl = document.getElementById("sleep-date");
+    if (timeEl) timeEl.textContent = clock.core.replace(/^0/, "") + " " + clock.ap;
+    if (dateEl) dateEl.textContent = DAYS[state.now.getDay()] + ", " + MONTHS[state.now.getMonth()] + " " + state.now.getDate();
+    timeEl = document.getElementById("timer-readout");
+    if (timeEl) {
+      var left = state.timer.running ? Math.max(0, Math.round((state.timer.endsAt - Date.now()) / 1000)) : state.timer.left;
+      timeEl.textContent = formatTimer(left);
+    }
   }
 
   function updateNowLine() {
@@ -1508,14 +1858,18 @@
 
   function hashSection() {
     var v = String(location.hash || "").replace("#", "");
-    if (v === "tasks") return "lists";
+    if (v === "chores") return "tasks";
     if (Model.CAL_VIEWS[v]) return "calendar";
     return Model.SECTIONS[v] ? v : "";
   }
 
   function setSection(name) {
-    if (!Model.SECTIONS[name]) name = "calendar";
+    if (name === "chores") name = "tasks";
+    if (!Model.SECTIONS[name]) name = "home";
+    if (name === "sleep" && prefs().section !== "sleep") prefs().sleepReturn = prefs().section || "home";
     prefs().section = name;
+    state.fabOpen = false;
+    state.listMenuId = "";
     if (name === "settings") state.settingsDraft = settingsDraftFromPrefs();
     scheduleSave();
     if (location.hash !== "#" + name) location.hash = name;
@@ -1530,10 +1884,11 @@
   }
 
   function step(dir) {
-    var view = section() === "meals" ? "week" : prefs().view;
+    var view = section() === "meals" || section() === "home" || (section() === "tasks" && prefs().taskView === "week") ? "week" : prefs().view;
     var d = anchorDate();
+    if (section() === "tasks" && prefs().taskView !== "week") view = "day";
     if (view === "month") setAnchor(addMonths(d, dir));
-    else if (view === "week" || view === "agenda" || section() === "meals") setAnchor(addDays(d, 7 * dir));
+    else if (view === "week" || view === "agenda" || section() === "meals" || section() === "home") setAnchor(addDays(d, 7 * dir));
     else setAnchor(addDays(d, dir));
     paint();
   }
@@ -1730,8 +2085,8 @@
     person = personById(chore.personId);
     if (person) {
       person.stars = Math.max(0, (person.stars || 0) + (on ? (chore.stars || 1) : -(chore.stars || 1)));
-    }
-    setFlash(on ? "Checked. Stars added." : "Unchecked. Stars removed.");
+      setFlash(on ? "Checked. Stars added." : "Unchecked. Stars removed.");
+    } else setFlash(on ? "Checked." : "Unchecked.");
     scheduleSave();
     paint();
   }
@@ -2126,7 +2481,7 @@
     state.data.meals = state.data.meals.filter(function (m) { return !m.isDemo; });
     state.data.recipes = state.data.recipes.filter(function (r) { return !r.isDemo; });
     if (!state.data.lists.length) {
-      state.data.lists.push(makeList("Grocery", false), makeList("To-Do", false));
+      state.data.lists.push(makeList("Grocery List", false), makeList("To-Do List", false));
     }
     state.data.todos.forEach(function (todo) {
       if (!listById(todo.listId)) todo.listId = state.data.lists[0].id;
@@ -2492,7 +2847,71 @@
     var id = el.getAttribute("data-id") || "";
     var view = el.getAttribute("data-view") || "";
     markActive();
-    if (action === "set-section") { setSection(el.getAttribute("data-section") || "calendar"); return; }
+    if (action === "set-section") { setSection(el.getAttribute("data-section") || "home"); return; }
+    if (action === "open-timer") { state.sheet = { type: "timer" }; paint(); return; }
+    if (action === "open-customize") { state.sheet = { type: "customize" }; paint(); return; }
+    if (action === "toggle-filter") { state.filterOpen = !state.filterOpen; paint(); return; }
+    if (action === "set-task-view") { prefs().taskView = view === "week" ? "week" : "day"; scheduleSave(); paint(); return; }
+    if (action === "toggle-fab") { state.fabOpen = !state.fabOpen; state.listMenuId = ""; paint(); return; }
+    if (action === "fab-event") { state.fabOpen = false; openEventForm(null, null); return; }
+    if (action === "fab-task") { state.fabOpen = false; state.sheet = { type: "chore", id: "", fields: null, error: "", personId: "" }; paint(); return; }
+    if (action === "fab-list") { state.fabOpen = false; state.sheet = { type: "quick-list" }; paint(); return; }
+    if (action === "pick-day") { state.anchor = el.getAttribute("data-date") || state.anchor; prefs().section = "calendar"; prefs().view = "day"; scheduleSave(); paint(); return; }
+    if (action === "task-page") {
+      state.taskPage = Math.max(0, state.taskPage + (parseInt(el.getAttribute("data-dir"), 10) || 0));
+      paint();
+      return;
+    }
+    if (action === "list-menu") { state.listMenuId = state.listMenuId === id ? "" : id; paint(); return; }
+    if (action === "copy-list") {
+      var copyList = listById(id);
+      if (copyList) shareText(copyList.name, listText(copyList));
+      state.listMenuId = "";
+      return;
+    }
+    if (action === "clear-completed") {
+      state.data.todos = state.data.todos.filter(function (t) { return !(t.listId === id && t.done); });
+      state.listMenuId = "";
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "claim-chore") { state.sheet = { type: "claim", choreId: id }; paint(); return; }
+    if (action === "claim-to") {
+      var claimed = choreById(id);
+      if (claimed) claimed.personId = el.getAttribute("data-person") || "";
+      state.sheet = null;
+      setFlash("Task claimed.");
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "timer-preset") {
+      state.timer.total = parseInt(el.getAttribute("data-sec"), 10) || 300;
+      state.timer.left = state.timer.total;
+      state.timer.running = false;
+      paint();
+      return;
+    }
+    if (action === "timer-toggle") {
+      if (state.timer.running) {
+        state.timer.left = Math.max(0, Math.round((state.timer.endsAt - Date.now()) / 1000));
+        state.timer.running = false;
+      } else {
+        if (!state.timer.left) state.timer.left = state.timer.total || 300;
+        state.timer.endsAt = Date.now() + state.timer.left * 1000;
+        state.timer.running = true;
+      }
+      paint();
+      return;
+    }
+    if (action === "timer-reset") {
+      state.timer.running = false;
+      state.timer.left = state.timer.total || 300;
+      paint();
+      return;
+    }
+    if (action === "wake-sleep") { setSection(prefs().sleepReturn || "home"); return; }
     if (action === "set-view") { setView(view); return; }
     if (action === "prev") { step(-1); return; }
     if (action === "next") { step(1); return; }
@@ -2584,9 +3003,9 @@
       paint();
       return;
     }
-    if (action === "add-chore") { state.sheet = { type: "chore", id: "", fields: null, error: "" }; paint(); return; }
+    if (action === "add-chore") { state.sheet = { type: "chore", id: "", fields: null, error: "", personId: el.getAttribute("data-person") || "" }; paint(); return; }
     if (action === "edit-chore") { state.sheet = { type: "chore", id: id, fields: null, error: "" }; paint(); return; }
-    if (action === "toggle-chore") { toggleChoreDay(id, ymd(state.now)); return; }
+    if (action === "toggle-chore") { toggleChoreDay(id, ymd(section() === "tasks" ? anchorDate() : state.now)); return; }
     if (action === "toggle-chore-day") { toggleChoreDay(id, el.getAttribute("data-date")); return; }
     if (action === "add-reward") { state.sheet = { type: "reward", id: "", fields: null, error: "" }; paint(); return; }
     if (action === "edit-reward") { state.sheet = { type: "reward", id: id, fields: null, error: "" }; paint(); return; }
@@ -2681,10 +3100,9 @@
       var ctitle = String(cf.title || "").replace(/^\s+|\s+$/g, "");
       var chore = state.sheet.id ? choreById(state.sheet.id) : null;
       if (!ctitle) { state.sheet.error = "Add a title."; paint(); return; }
-      if (!cf.personId) { state.sheet.error = "Choose a person."; paint(); return; }
       chore = chore || { id: uid("chore"), completions: {}, days: [0, 1, 2, 3, 4, 5, 6], isDemo: false };
       chore.title = ctitle;
-      chore.personId = cf.personId;
+      chore.personId = cf.personId || "";
       chore.stars = Math.max(1, parseInt(cf.stars, 10) || 1);
       if (!state.sheet.id) state.data.chores.push(chore);
       state.sheet = null;
@@ -2701,6 +3119,7 @@
       reward = reward || { id: uid("reward"), isDemo: false };
       reward.title = rtitle;
       reward.stars = Math.max(1, parseInt(rf.stars, 10) || 1);
+      reward.icon = rf.icon || reward.icon || "⭐";
       if (!state.sheet.id) state.data.rewards.push(reward);
       state.sheet = null;
       scheduleSave();
@@ -2851,6 +3270,27 @@
       if (refreshJob) refreshJob.then(function () { scheduleSave(); paint(); });
       return;
     }
+    if (action === "quick-list-item") {
+      var qf = readForm(form);
+      var qtitle = String(qf.title || "").replace(/^\s+|\s+$/g, "");
+      if (!qtitle) return;
+      state.data.todos.push({
+        id: uid("todo"),
+        listId: qf.listId || prefs().activeListId,
+        title: qtitle,
+        notes: "",
+        done: false,
+        personId: "",
+        due: "",
+        repeat: "",
+        groupId: "",
+        isDemo: false
+      });
+      state.sheet = null;
+      scheduleSave();
+      paint();
+      return;
+    }
     if (action === "save-settings") {
       captureAll();
       var draft = state.settingsDraft || settingsDraftFromPrefs();
@@ -2895,6 +3335,7 @@
       state.settingsDraft = settingsDraftFromPrefs();
       var hashed = hashSection();
       var raw = String(location.hash || "").replace("#", "");
+      if (raw === "chores") hashed = "tasks";
       if (Model.CAL_VIEWS[raw]) {
         prefs().section = "calendar";
         prefs().view = raw;
@@ -2921,6 +3362,7 @@
     var v = hashSection();
     var raw = String(location.hash || "").replace("#", "");
     if (!state.data) return;
+    if (raw === "chores") v = "tasks";
     if (Model.CAL_VIEWS[raw]) {
       prefs().section = "calendar";
       prefs().view = raw;
@@ -2929,6 +3371,7 @@
       return;
     }
     if (!v || prefs().section === v) return;
+    if (v === "sleep" && prefs().section !== "sleep") prefs().sleepReturn = prefs().section || "home";
     prefs().section = v;
     if (v === "settings") state.settingsDraft = settingsDraftFromPrefs();
     scheduleSave();
@@ -2973,6 +3416,15 @@
       if (state.anchor === ymd(prev)) state.anchor = ymd(state.now);
       if (!state.sheet) paint();
     } else if (prev.getMinutes() !== state.now.getMinutes() && !state.sheet && !state.idleOn) paint();
+    if (state.timer.running) {
+      var left = Math.max(0, Math.round((state.timer.endsAt - Date.now()) / 1000));
+      state.timer.left = left;
+      if (left <= 0) {
+        state.timer.running = false;
+        setFlash("Timer finished.");
+        if (!state.sheet) paint();
+      }
+    }
     if (state.now.getSeconds() === 0) refreshDue();
   }, 1000);
   weatherTimer = setInterval(function () {
@@ -3011,6 +3463,13 @@
       paint();
     }
     if (t.name === "allDay") { captureAll(); paint(); }
+    if (t.getAttribute("data-action") === "toggle-widget") {
+      var key = t.getAttribute("data-widget");
+      prefs().homeWidgets = prefs().homeWidgets || { calendar: true, tasks: true, lists: true };
+      prefs().homeWidgets[key] = !!t.checked;
+      scheduleSave();
+      paint();
+    }
   });
 
   if (!window.HomeBoardICS || !window.HomeBoardDB || !window.HomeBoardModel) showBoot("Home Board could not load its scripts. Reload the page.");
