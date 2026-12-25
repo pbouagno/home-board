@@ -1,0 +1,17 @@
+{
+  "name": "home-board",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared family Home Board with multi-device sync and IFTTT webhooks.",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "build": "node -e \"console.log('Home Board needs no compile step')\"",
+    "test": "node tests/ics.test.js && node tests/model.test.js && node tests/server.test.js"
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}
