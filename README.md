@@ -1,6 +1,6 @@
 # Home Board
 
-A shared family board for an iPad that stays on a counter or wall. It is a static page: HTML, CSS, and JavaScript, with no build step. Events, tasks, lists, and rewards are stored on the device.
+A shared family board for an iPad that stays on a counter or wall. The same 6-tab page can run as a static file, or from the Node server so iPhone, Mac, and the wall iPad share one board.
 
 Open it in Safari, then use Share → Add to Home Screen and launch it from that icon. Set Auto-Lock to Never if the screen should stay on. The page also tries the Wake Lock API when the browser has it.
 
@@ -8,7 +8,16 @@ A left rail in landscape, and a compact bar in portrait, opens Home, Calendar, L
 
 ## Run it at home
 
-From this folder:
+Shared sync, from this folder:
+
+```bash
+npm install
+IFTTT_WEBHOOK_TOKEN=choose-a-secret npm start
+```
+
+That serves the board on port 8787 and keeps the shared state in `data/` unless `DATABASE_URL` is set. Open `http://<this-computer>:8787/`.
+
+The older static calendar proxy is still here:
 
 ```bash
 python3 tools/serve.py --listen 0.0.0.0 --port 8080 --token choose-a-secret
@@ -166,7 +175,9 @@ Settings can export a JSON backup. The file includes any secret calendar links. 
 - A private iCloud calendar cannot be subscribed to. It has to be a public link, an imported file, or the optional LAN proxy.
 - Google sign-in, if you add a client ID, is a short-lived browser token, not a native Calendar connection.
 - Apple Notes and Apple Reminders cannot be synced. A Shortcut or the Share Sheet can copy text in or out.
+- IFTTT can add list items, tasks, and calendar events through the webhook routes when `IFTTT_WEBHOOK_TOKEN` is set. Private Grok Build sign-in blocks unsigned IFTTT posts, so those routes are reachable only when the published app is public or IFTTT can send a Grok Build API key header.
 - Meals, Recipes, Photos, and Sleep are hidden in this version. Older saves that still contain that data continue to load.
+- When the Node server or published app is running, edits sync across devices within a few seconds. Opening the files without that server keeps the old on-device save.
 - The repeat reader covers daily, weekly, monthly, and yearly rules, with interval, count, until, by-day (including "2nd Tuesday" and "last Friday"), by-month, by-month-day, and by-setpos. Exclusions and moved instances (`EXDATE`, `RDATE`, `RECURRENCE-ID`) are applied. Hourly repeats and a few less common parts are shown as a single event and labeled as simplified.
 - A timezone named in the file is applied when the file includes that zone's rules. An unknown zone uses the iPad's clock and is labeled. The fallback across a daylight-saving gap is approximate.
 - Local repeating events do not edit a single day.
@@ -181,7 +192,10 @@ TZ=UTC node tests/ics.test.js
 TZ=America/Los_Angeles node tests/ics.test.js
 TZ=Pacific/Auckland node tests/ics.test.js
 node tests/model.test.js
+node tests/server.test.js
 node --check js/app.js
+node --check js/sync.js
+node --check server.js
 node --check js/db.js
 node --check js/model.js
 python3 -m py_compile tools/serve.py

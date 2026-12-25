@@ -51,6 +51,7 @@
     googleToken: "",
     googleTokenExp: 0,
     googleStatus: "",
+    syncStatus: null,
     fabOpen: false,
     filterOpen: false,
     listMenuId: "",
@@ -1675,6 +1676,7 @@
     html += '<button type="button" class="btn" data-action="open-notes">Apple Notes</button>';
     html += "<h3>Apple Reminders</h3><p>Apple Reminders has no public web API. Automatic two-way sync would require a native iPad app. Home Board can share tasks, export a VTODO file, paste reminders, or import from a Shortcut.</p>";
     html += '<button type="button" class="btn" data-action="open-reminders">Apple Reminders</button>';
+    html += renderIftttSettings();
     html += "<h3>On the counter</h3><p>Add to Home Screen from Safari's share menu, then open that icon. Set Auto-Lock to Never if the iPad should stay awake. Wake Lock, when this browser has it, is only a hint and drops when you leave the page.</p>";
     html += '<button type="button" class="btn" data-action="wake">Keep display on</button>';
     if (state.wakeMessage) html += "<p>" + esc(state.wakeMessage) + "</p>";
@@ -1699,12 +1701,13 @@
       weatherUnit: prefs().weatherUnit || "fahrenheit",
       idlePhotos: prefs().idlePhotos ? "yes" : "no",
       idleMinutes: String(prefs().idleMinutes || 5),
-      googleClientId: prefs().googleClientId || ""
+      googleClientId: prefs().googleClientId || "",
+      iftttMakerKey: prefs().iftttMakerKey || ""
     };
   }
 
   function featureLines() {
-    var lines = ["Saved with " + window.HomeBoardDB.driver() + " on this iPad."];
+    var lines = [window.HomeBoardSync && HomeBoardSync.enabled() ? "Shared board sync is on. Edits appear on the other signed-in devices within a few seconds." : ("Saved with " + window.HomeBoardDB.driver() + " on this device.")];
     if (window.isSecureContext === false) lines.push("This address is not HTTPS, so the offline app shell may not install. Events can still be saved.");
     else if (!("serviceWorker" in navigator)) lines.push("This browser has no service worker, so the shell will not cache for offline use.");
     else lines.push("Offline caching is available. The shell can open without a network after it has loaded once.");
@@ -1842,7 +1845,71 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
       window.HomeBoardDB.save(state.data);
+      if (window.HomeBoardSync) {
+        HomeBoardSync.push(state.data, {
+          onStatus: function (info) { state.syncStatus = info; }
+        });
+      }
     }, 200);
+  }
+
+  function applyRemoteBoard(remote, meta) {
+    var next;
+    if (!remote) return;
+    next = Model.normalizeData(remote);
+    if (state.data) next = HomeBoardSync.keepLocalUi(state.data, next);
+    state.data = next;
+    window.HomeBoardDB.save(state.data);
+    if (window.HomeBoardSync) HomeBoardSync.markClean();
+    if (!state.sheet) paint();
+  }
+
+  function startSharedSync() {
+    if (!window.HomeBoardSync) return;
+    HomeBoardSync.start({
+      onRemote: applyRemoteBoard,
+      onStatus: function (info) { state.syncStatus = info; }
+    });
+  }
+
+  function renderIftttSettings() {
+    var status = state.syncStatus || {};
+    var origin = "";
+    var html = "<h3>IFTTT Webhooks</h3>";
+    try { origin = location.origin; } catch (err) { origin = ""; }
+    html += "<p>IFTTT can add reminders, list items, and calendar events to the shared board. Each request needs the webhook token from the app Secrets card. Safari still cannot sync Apple Reminders by itself.</p>";
+    if (!window.HomeBoardSync || !HomeBoardSync.enabled()) {
+      html += "<p>Shared sync is off. Open Home Board from the Node server or the published app to use webhooks.</p>";
+    } else if (status.webhookConfigured) {
+      html += "<p>Webhook token is configured. IFTTT can call the endpoints below.</p>";
+    } else {
+      html += "<p>Webhook token is not configured yet. Copy IFTTT_WEBHOOK_TOKEN from the Secrets card after publish, or set it on the Node server.</p>";
+    }
+    html += "<p>POST <code>" + esc(origin + "/api/webhooks/ifttt/reminders") + "</code></p>";
+    html += "<pre class=\"payload\">{ \"title\": \"Milk\", \"list\": \"Grocery\", \"completed\": false, \"assignee\": \"Paul\", \"notes\": \"\", \"dueDate\": \"\" }</pre>";
+    html += "<p>POST <code>" + esc(origin + "/api/webhooks/ifttt/calendar") + "</code></p>";
+    html += "<pre class=\"payload\">{ \"title\": \"Dentist\", \"start\": \"2026-12-26T14:00:00\", \"end\": \"2026-12-26T15:00:00\", \"allDay\": false, \"calendar\": \"Family\", \"member\": \"Jordan\", \"location\": \"Clinic\" }</pre>";
+    html += "<p>POST <code>" + esc(origin + "/api/webhooks/ifttt/lists") + "</code></p>";
+    html += "<pre class=\"payload\">{ \"list\": \"Grocery List\", \"item\": \"Milk\", \"checked\": false }</pre>";
+    html += "<p>Send the token as <code>?token=</code>, <code>X-Webhook-Token</code>, or <code>Authorization: Bearer</code>.</p>";
+    html += '<div class="field"><label class="lbl" for="ifttt-maker">Optional IFTTT Maker Webhooks key</label><input id="ifttt-maker" name="iftttMakerKey" type="password" autocomplete="off" spellcheck="false" value="' + esc((state.settingsDraft && state.settingsDraft.iftttMakerKey) || prefs().iftttMakerKey || "") + '"></div>';
+    html += "<p>Leave the Maker key empty unless Home Board should later trigger IFTTT. Get it from the IFTTT Webhooks service documentation page.</p>";
+    return html;
+  }
+
+  function refreshSyncStatus() {
+    var req;
+    if (!window.XMLHttpRequest) return;
+    req = new XMLHttpRequest();
+    req.open("GET", "/api/sync-status", true);
+    req.onreadystatechange = function () {
+      var payload;
+      if (req.readyState !== 4 || req.status !== 200) return;
+      try { payload = JSON.parse(req.responseText); } catch (err) { return; }
+      state.syncStatus = payload;
+      if (section() === "settings" && !state.sheet) paint();
+    };
+    req.send(null);
   }
 
   function setFlash(text) {
@@ -1908,7 +1975,10 @@
     prefs().section = name;
     state.fabOpen = false;
     state.listMenuId = "";
-    if (name === "settings") state.settingsDraft = settingsDraftFromPrefs();
+    if (name === "settings") {
+      state.settingsDraft = settingsDraftFromPrefs();
+      refreshSyncStatus();
+    }
     scheduleSave();
     if (location.hash !== "#" + name) location.hash = name;
     paint();
@@ -3506,6 +3576,7 @@
       prefs().idlePhotos = draft.idlePhotos === "yes";
       prefs().idleMinutes = parseInt(draft.idleMinutes, 10) || 5;
       prefs().googleClientId = String(draft.googleClientId || "").replace(/^\s+|\s+$/g, "");
+      prefs().iftttMakerKey = String((document.getElementById("ifttt-maker") && document.getElementById("ifttt-maker").value) || draft.iftttMakerKey || "").replace(/^\s+|\s+$/g, "");
       if (placeChanged) {
         prefs().weatherLat = null;
         prefs().weatherLon = null;
@@ -3550,6 +3621,8 @@
       paint();
       registerSW();
       refreshDue();
+      startSharedSync();
+      refreshSyncStatus();
       lookupWeather().then(function () { requestPaint(); });
     }).catch(function (err) {
       showBoot("Home Board could not open saved data. " + (err && err.message ? err.message : ""));
@@ -3581,7 +3654,10 @@
     }
     if (!v || prefs().section === v) return;
     prefs().section = v;
-    if (v === "settings") state.settingsDraft = settingsDraftFromPrefs();
+    if (v === "settings") {
+      state.settingsDraft = settingsDraftFromPrefs();
+      refreshSyncStatus();
+    }
     scheduleSave();
     paint();
   });

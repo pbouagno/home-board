@@ -1127,6 +1127,15 @@ button { -webkit-appearance: none; appearance: none; }
 .photo-tile span { display: block; padding: 8px 10px; font-size: 14px; }
 
 .settings-page, .panel-scroll { padding: 8px 16px 32px; }
+.payload {
+  white-space: pre-wrap;
+  background: var(--c-panel);
+  border: 1px solid var(--c-line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 13px;
+  overflow: auto;
+}
 .settings-page h2, .panel-scroll h2 { margin: 8px 0 12px; font-size: 28px; }
 .settings-page h3, .panel-scroll h3 { margin: 20px 0 8px; font-size: 18px; }
 
