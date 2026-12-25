@@ -19,11 +19,12 @@
     "#9BB0C4": "#67849A"
   };
   var SECTIONS = {
-    home: 1, calendar: 1, lists: 1, tasks: 1, rewards: 1, meals: 1, recipes: 1, photos: 1, sleep: 1, settings: 1
+    home: 1, calendar: 1, lists: 1, tasks: 1, rewards: 1, settings: 1
   };
+  var HIDDEN_SECTIONS = { meals: 1, recipes: 1, photos: 1, sleep: 1, chores: 1 };
   var CAL_VIEWS = { day: 1, week: 1, month: 1, agenda: 1 };
   var MEAL_SLOTS = ["breakfast", "lunch", "dinner", "snack"];
-  var DATA_VERSION = 3;
+  var DATA_VERSION = 4;
   var REWARD_ICONS = ["🍦", "🎬", "🌙", "🎲", "🎁", "⭐", "🍪", "🏞️"];
 
   function pad(n) {
@@ -444,6 +445,7 @@
       s.view = "week";
     }
     if (s.section === "chores") s.section = "tasks";
+    if (HIDDEN_SECTIONS[s.section]) s.section = s.section === "chores" ? "tasks" : "home";
     if ((data.version || 1) < 3 && (!s.section || s.section === "calendar")) s.section = "home";
     if (!SECTIONS[s.section]) s.section = "home";
     if (!CAL_VIEWS[s.view]) s.view = "day";
@@ -464,7 +466,7 @@
     if (!s.idleMinutes) s.idleMinutes = 5;
     if (s.googleClientId == null) s.googleClientId = "";
     if (s.taskView !== "week") s.taskView = "day";
-    if (!SECTIONS[s.sleepReturn] || s.sleepReturn === "sleep") s.sleepReturn = "home";
+    if (!SECTIONS[s.sleepReturn]) s.sleepReturn = "home";
     s.homeWidgets = s.homeWidgets || {};
     if (s.homeWidgets.calendar == null) s.homeWidgets.calendar = true;
     if (s.homeWidgets.tasks == null) s.homeWidgets.tasks = true;
@@ -549,6 +551,126 @@
     return text.indexOf("birthday") !== -1 || text.indexOf("countdown") !== -1 || text.indexOf("anniversary") !== -1;
   }
 
+  function trimText(value) {
+    return String(value == null ? "" : value).replace(/^\s+|\s+$/g, "");
+  }
+
+  function parseChecklistItem(line) {
+    var raw = trimText(line);
+    var done = false;
+    var title = raw;
+    var box;
+    if (!raw) return null;
+    box = /^(?:[-*•]\s*)?\[([ xX])\]\s*(.*)$/.exec(raw);
+    if (box) {
+      done = box[1] !== " ";
+      title = box[2];
+    } else if (/^[☑✓✔]/.test(raw)) {
+      done = true;
+      title = raw.replace(/^[☑✓✔]\s*/, "");
+    } else if (/^[☐□]/.test(raw)) {
+      title = raw.replace(/^[☐□]\s*/, "");
+    } else {
+      title = raw.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "");
+    }
+    title = trimText(title);
+    if (!title) return null;
+    return { title: title, done: done };
+  }
+
+  function parseChecklist(text) {
+    var lines = String(text || "").split(/\r?\n/);
+    var out = [];
+    var i, item;
+    for (i = 0; i < lines.length; i++) {
+      item = parseChecklistItem(lines[i]);
+      if (item) out.push(item);
+    }
+    return out;
+  }
+
+  function formatChecklist(title, items) {
+    var lines = [title || "List"];
+    (items || []).forEach(function (item) {
+      lines.push((item.done ? "- [x] " : "- [ ] ") + item.title);
+    });
+    return lines.join("\n");
+  }
+
+  function parseQuery(qs) {
+    var out = {};
+    var parts = String(qs || "").split("&");
+    var i, pair, eqAt, key, val;
+    for (i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      pair = parts[i];
+      eqAt = pair.indexOf("=");
+      if (eqAt === -1) {
+        key = pair;
+        val = "";
+      } else {
+        key = pair.slice(0, eqAt);
+        val = pair.slice(eqAt + 1);
+      }
+      try { key = decodeURIComponent(key || ""); } catch (err) { key = key || ""; }
+      try { val = decodeURIComponent(String(val || "").split("+").join(" ")); } catch (err2) { val = val || ""; }
+      if (key) out[key] = val;
+    }
+    return out;
+  }
+
+  function parseImportRoute(hash, search) {
+    var raw = String(hash || "").replace(/^#/, "");
+    var path, qs, q;
+    if (raw.indexOf("import-note") === 0 || raw.indexOf("import-reminders") === 0) {
+      path = raw.split("?")[0];
+      qs = raw.indexOf("?") === -1 ? "" : raw.slice(raw.indexOf("?") + 1);
+      q = parseQuery(qs);
+      return {
+        kind: path === "import-reminders" ? "reminders" : "note",
+        list: q.list || "",
+        assignee: q.assignee || "",
+        text: q.text || ""
+      };
+    }
+    q = parseQuery(String(search || "").replace(/^\?/, ""));
+    if (q["import-note"] != null || q.import === "note") {
+      return { kind: "note", list: q.list || "", assignee: "", text: q.text || "" };
+    }
+    if (q["import-reminders"] != null || q.import === "reminders") {
+      return { kind: "reminders", list: "", assignee: q.assignee || "", text: q.text || "" };
+    }
+    return null;
+  }
+
+  function findList(lists, key) {
+    var want = trimText(key).toLowerCase();
+    var i, name;
+    lists = lists || [];
+    if (!want) return lists[0] || null;
+    for (i = 0; i < lists.length; i++) {
+      if (lists[i].id === key) return lists[i];
+      name = String(lists[i].name || "").toLowerCase();
+      if (name === want || name.indexOf(want) !== -1) return lists[i];
+    }
+    return lists[0] || null;
+  }
+
+  function findPersonId(people, key) {
+    var want = trimText(key).toLowerCase();
+    var i;
+    if (!want || want === "up for grabs" || want === "anyone" || want === "unassigned") return "";
+    people = people || [];
+    for (i = 0; i < people.length; i++) {
+      if (people[i].id === key || String(people[i].name || "").toLowerCase() === want) return people[i].id;
+    }
+    return "";
+  }
+
+  function sameTitle(a, b) {
+    return trimText(a).toLowerCase() === trimText(b).toLowerCase();
+  }
+
   function weatherLabel(code) {
     code = +code;
     if (code === 0) return { icon: "sun", label: "Clear" };
@@ -570,6 +692,7 @@
     CAL_VIEWS: CAL_VIEWS,
     MEAL_SLOTS: MEAL_SLOTS,
     DATA_VERSION: DATA_VERSION,
+    HIDDEN_SECTIONS: HIDDEN_SECTIONS,
     REWARD_ICONS: REWARD_ICONS,
     uid: uid,
     ymd: ymd,
@@ -593,6 +716,14 @@
     choreLateDays: choreLateDays,
     choresFor: choresFor,
     daysUntil: daysUntil,
-    looksLikeCountdown: looksLikeCountdown
+    looksLikeCountdown: looksLikeCountdown,
+    parseChecklistItem: parseChecklistItem,
+    parseChecklist: parseChecklist,
+    formatChecklist: formatChecklist,
+    parseQuery: parseQuery,
+    parseImportRoute: parseImportRoute,
+    findList: findList,
+    findPersonId: findPersonId,
+    sameTitle: sameTitle
   };
 });

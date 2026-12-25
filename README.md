@@ -1,10 +1,10 @@
 # Home Board
 
-A shared family board for an iPad that stays on a counter or wall. It is a static page: HTML, CSS, and JavaScript, with no build step. Events, chores, meals, lists, recipes, and photos are stored on the device.
+A shared family board for an iPad that stays on a counter or wall. It is a static page: HTML, CSS, and JavaScript, with no build step. Events, tasks, lists, and rewards are stored on the device.
 
 Open it in Safari, then use Share → Add to Home Screen and launch it from that icon. Set Auto-Lock to Never if the screen should stay on. The page also tries the Wake Lock API when the browser has it.
 
-A left rail in landscape, and a compact bar in portrait, opens Home, Calendar, Lists, Tasks, Rewards, Meals, Recipes, Photos, Sleep, and Settings. Home is the landing screen: a week calendar, today's tasks, and lists. Calendar feeds are managed from Settings. Sleep shows a dim clock; tap it to return.
+A left rail in landscape, and a compact bar in portrait, opens Home, Calendar, Lists, Tasks, Rewards, and Settings. Home is the landing screen: a week calendar, today's tasks, and lists. Calendar feeds are managed from Settings.
 
 ## Run it at home
 
@@ -70,7 +70,25 @@ Home Board can also export its own events as an `.ics` file. Opening that file c
 
 ## Apple Notes
 
-Apple Notes has no public API. Home Board cannot read or sync Notes. Lists can be shared through the iPad share sheet, which may include Notes, or copied as text. A note can be pasted into a list, one item per line.
+Apple Notes has no public API. Home Board cannot read Notes by itself and does not keep a live two-way sync.
+
+On the Lists tab, Apple Notes can:
+
+1. **Send to Apple Notes.** The iPad Share Sheet opens with a checklist. Choose Notes, or copy the text if sharing is unavailable.
+2. **Paste from Apple Notes.** Paste a note or checklist. Lines such as `- [ ]`, `- [x]`, `•`, `☐`, `☑`, and numbered bullets become list items. Checked boxes stay checked.
+3. **Import from a Shortcut.** A Shortcut can open `#import-note?list=grocery&text=` plus the note text. Home Board adds the items, shows a confirmation, and clears the address so a refresh does not add them again.
+
+The Apple Notes sheet includes a copyable Shortcut URL template.
+
+## Apple Reminders
+
+Apple Reminders has no public web API. Automatic two-way sync would require a native iPad app. Home Board does not claim that sync.
+
+On the Tasks tab, Apple Reminders can:
+
+1. **Send to Apple Reminders.** The Share Sheet opens with the current tasks, or the text is copied. You can also export a `.ics` file of `VTODO` items.
+2. **Paste from Apple Reminders.** Paste reminder lines, including checklist markers, and choose a person or Up for Grabs.
+3. **Import from a Shortcut.** A Shortcut can Find All Reminders, Combine Text, then Open URLs with `#import-reminders?assignee=...&text=`. Home Board adds new tasks, skips titles that are already there, and clears the address.
 
 ## What "sync" actually does
 
@@ -126,7 +144,7 @@ After a secure load, the service worker keeps the page, script, fonts, and icons
 
 Storage uses IndexedDB, then `localStorage` if IndexedDB is blocked. Photos are stored as files in IndexedDB on the iPad.
 
-## People, events, chores, meals, and lists
+## People, events, tasks, and lists
 
 Each person has a muted color, used as a bar on events and as the top of chore and reward columns: sage, terracotta, dusty blue, or honey. The rest of the board is cream with warm charcoal text. Filter the calendar with the person chips. An event can belong to more than one person. A feed calendar can also be assigned to one person; extra people on a single feed event are stored on the iPad.
 
@@ -134,24 +152,21 @@ Local events are added on the calendar named This iPad. Edit and delete change t
 
 Tasks sit in a column per person, with Up for Grabs first for unassigned work anyone can claim. Checking a task for a day awards its stars. Rewards spend those stars. A reward shows a star progress bar until the person has enough, then a Redeem button. Redeeming shows a confirmation with Unredeem.
 
-The meal plan is a week of Breakfast, Lunch, Dinner, and Dessert/Snack. A filled slot opens the recipe. Recipes live in their own library and can send ingredients to the grocery list.
-
 Lists such as Grocery and To-Do sit side by side. A list can have optional groups, and each list has its own Add item field.
 
-Photos can be added from the iPad and shown in an idle display after a few quiet minutes.
-
-The first launch is filled with a sample family so the board is not empty. It is labeled Sample family. Dismiss hides that banner and keeps it hidden. Clear sample removes those people, events, chores, meals, recipes, and list items. Calendars you added stay. The Keep it on this iPad banner also stays dismissed after you hide it.
+The first launch is filled with a sample family so the board is not empty. It is labeled Sample family. Dismiss hides that banner and keeps it hidden. Clear sample removes those people, events, tasks, and list items. Calendars you added stay. The Keep it on this iPad banner also stays dismissed after you hide it.
 
 Older saves keep their people, events, and lists. A list named Chores is copied onto the chores screen the first time a version 1 save is opened.
 
-Settings can export a JSON backup. The file includes any secret calendar links. Keep it private. Photos are stored separately and are not inside that JSON. On iPadOS the download sometimes opens in a tab; use the share sheet to save it.
+Settings can export a JSON backup. The file includes any secret calendar links. Keep it private. On iPadOS the download sometimes opens in a tab; use the share sheet to save it.
 
 ## Limits of this version
 
 - Feeds are read-only. Nothing is written to Google or iCloud.
 - A private iCloud calendar cannot be subscribed to. It has to be a public link, an imported file, or the optional LAN proxy.
 - Google sign-in, if you add a client ID, is a short-lived browser token, not a native Calendar connection.
-- Apple Notes cannot be synced.
+- Apple Notes and Apple Reminders cannot be synced. A Shortcut or the Share Sheet can copy text in or out.
+- Meals, Recipes, Photos, and Sleep are hidden in this version. Older saves that still contain that data continue to load.
 - The repeat reader covers daily, weekly, monthly, and yearly rules, with interval, count, until, by-day (including "2nd Tuesday" and "last Friday"), by-month, by-month-day, and by-setpos. Exclusions and moved instances (`EXDATE`, `RDATE`, `RECURRENCE-ID`) are applied. Hourly repeats and a few less common parts are shown as a single event and labeled as simplified.
 - A timezone named in the file is applied when the file includes that zone's rules. An unknown zone uses the iPad's clock and is labeled. The fallback across a daylight-saving gap is approximate.
 - Local repeating events do not edit a single day.

@@ -28,7 +28,7 @@ function eq(actual, expected, msg) {
 
 (function seedHasBoard() {
   var data = model.seed();
-  check(data.version === 3, "seed version 3");
+  check(data.version === 4, "seed version 4");
   check(data.people.length === 4, "seed people");
   check(data.events.length >= 4, "seed events");
   check(data.lists.length >= 2, "seed lists");
@@ -57,7 +57,7 @@ function eq(actual, expected, msg) {
     settings: { view: "tasks", installDismissed: true }
   };
   var data = model.normalizeData(v1);
-  eq(data.version, 3, "migrated version");
+  eq(data.version, 4, "migrated version");
   eq(data.people[0].name, "Paul", "kept person");
   eq(data.people[0].color, "#5E7C94", "mapped old color");
   eq(data.events[0].summary, "Keep me", "kept event");
@@ -122,7 +122,74 @@ function eq(actual, expected, msg) {
   eq(model.choresFor([chore, { personId: "", days: [5], completions: {} }], "", today).length, 1, "up for grabs filters unassigned");
   eq(model.daysUntil(today, new Date(2026, 11, 28)), 3, "days until later date");
   check(model.looksLikeCountdown("Mado birthday"), "birthday counts as countdown");
-  check(model.SECTIONS.home && model.SECTIONS.sleep && model.SECTIONS.tasks, "new sections exist");
+  check(model.SECTIONS.home && model.SECTIONS.tasks && model.SECTIONS.settings, "visible sections exist");
+  check(!model.SECTIONS.meals && !model.SECTIONS.sleep && !model.SECTIONS.photos, "hidden sections stay off the rail");
+})();
+
+(function hiddenSectionsStayLoadSafe() {
+  var data = model.normalizeData({
+    version: 3,
+    people: [{ id: "p1", name: "Paul", color: "#5E7C94" }],
+    calendars: [{ id: "c1", name: "This iPad", source: "local", enabled: true }],
+    events: [],
+    lists: [{ id: "l1", name: "Grocery List" }],
+    todos: [],
+    meals: [{ id: "m1", date: "2026-12-25", slot: "dinner", title: "Soup" }],
+    recipes: [{ id: "r1", title: "Soup", ingredients: ["stock"] }],
+    photos: [{ id: "ph1", name: "Kitchen" }],
+    settings: { section: "photos" }
+  });
+  eq(data.settings.section, "home", "hidden photos tab opens home");
+  eq(data.meals[0].title, "Soup", "kept stored meals");
+  eq(data.recipes[0].title, "Soup", "kept stored recipes");
+  eq(data.photos[0].name, "Kitchen", "kept stored photos");
+})();
+
+(function notesChecklistParser() {
+  var items = model.parseChecklist([
+    "Grocery",
+    "- [ ] Milk",
+    "- [x] Coffee",
+    "• Eggs",
+    "☐ Bread",
+    "☑ Butter",
+    "1. Apples",
+    "2) Pears"
+  ].join("\n"));
+  eq(items[1], { title: "Milk", done: false }, "unchecked markdown box");
+  eq(items[2], { title: "Coffee", done: true }, "checked markdown box");
+  eq(items[3].title, "Eggs", "bullet stripped");
+  eq(items[4], { title: "Bread", done: false }, "empty ballot box");
+  eq(items[5], { title: "Butter", done: true }, "checked ballot box");
+  eq(items[6].title, "Apples", "numbered dot");
+  eq(items[7].title, "Pears", "numbered paren");
+  eq(model.formatChecklist("Grocery List", [{ title: "Milk", done: false }, { title: "Coffee", done: true }]), "Grocery List\n- [ ] Milk\n- [x] Coffee", "checklist share format");
+})();
+
+(function remindersParserAndRoute() {
+  var items = model.parseChecklist("- [ ] Pack lunch\n☑ Brush teeth\n3. Feed cat");
+  eq(items.length, 3, "reminders parse three lines");
+  eq(items[1], { title: "Brush teeth", done: true }, "checked reminder");
+  var note = model.parseImportRoute("#import-note?list=grocery&text=" + encodeURIComponent("- [ ] Milk\n- [x] Coffee"), "");
+  eq(note.kind, "note", "note import kind");
+  eq(note.list, "grocery", "note import list");
+  eq(model.parseChecklist(note.text)[1].done, true, "note import keeps checked state");
+  var rem = model.parseImportRoute("#import-reminders?assignee=Paul&text=" + encodeURIComponent("Pack lunch"), "");
+  eq(rem.kind, "reminders", "reminders import kind");
+  eq(rem.assignee, "Paul", "reminders assignee");
+  eq(model.findPersonId([{ id: "p1", name: "Paul" }], "paul"), "p1", "assignee matches person name");
+  eq(model.findPersonId([{ id: "p1", name: "Paul" }], "up for grabs"), "", "up for grabs stays unassigned");
+  eq(model.findList([{ id: "l1", name: "Grocery List" }], "grocery").id, "l1", "grocery key finds grocery list");
+  check(model.sameTitle("Milk", "milk"), "duplicate titles match");
+  eq(model.parseImportRoute("#lists", ""), null, "plain section hash is not an import");
+  var queryNote = model.parseImportRoute("", "?import-note=1&list=grocery&text=" + encodeURIComponent("Milk = 2"));
+  eq(queryNote.kind, "note", "query note import kind");
+  eq(queryNote.list, "grocery", "query note import list");
+  eq(queryNote.text, "Milk = 2", "query text keeps equals signs");
+  var queryRem = model.parseImportRoute("", "?import=reminders&assignee=" + encodeURIComponent("Up for Grabs") + "&text=" + encodeURIComponent("Pack lunch"));
+  eq(queryRem.kind, "reminders", "query reminders import kind");
+  eq(queryRem.assignee, "Up for Grabs", "query reminders assignee");
+  eq(model.parseChecklist(queryRem.text)[0].title, "Pack lunch", "query reminders text");
 })();
 
 if (failures) {

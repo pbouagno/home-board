@@ -16,10 +16,6 @@
     ["lists", "Lists"],
     ["tasks", "Tasks"],
     ["rewards", "Rewards"],
-    ["meals", "Meals"],
-    ["recipes", "Recipes"],
-    ["photos", "Photos"],
-    ["sleep", "Sleep"],
     ["settings", "Settings"]
   ];
   var MEAL_LABEL = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner", snack: "Dessert/Snack" };
@@ -634,7 +630,7 @@
     if (name === "calendar" || name === "lists" || name === "tasks" || name === "rewards") {
       html += '<button type="button" class="btn' + (state.filterOpen ? " on" : "") + '" data-action="toggle-filter">Filter</button>';
     }
-    if (name === "calendar" || name === "tasks" || name === "meals") {
+    if (name === "calendar" || name === "tasks") {
       html += '<div class="stepper"><button type="button" class="btn" data-action="prev" aria-label="Previous">&lt;</button>';
       html += '<button type="button" class="btn" data-action="jump-today">Today</button>';
       html += '<button type="button" class="btn" data-action="next" aria-label="Next">&gt;</button></div>';
@@ -1011,7 +1007,8 @@
   function renderChores() {
     var day = anchorDate();
     var weekMode = prefs().taskView === "week";
-    var html = '<div class="columns">';
+    var html = '<div class="compact-row"><button type="button" class="btn white" data-action="open-reminders">Apple Reminders</button></div>';
+    html += '<div class="columns">';
     html += renderTaskColumn({ id: "", name: "Up for Grabs", color: "#5E7C94" }, day, weekMode);
     if (!state.data.people.length) html += '<div class="empty"><h2>Add people first</h2><p>Tasks are grouped by person. Add people in Settings.</p></div>';
     state.data.people.forEach(function (person) {
@@ -1085,7 +1082,8 @@
   }
 
   function renderLists() {
-    var html = '<div class="columns">';
+    var html = '<div class="compact-row"><button type="button" class="btn white" data-action="open-notes">Apple Notes</button></div>';
+    html += '<div class="columns">';
     state.data.lists.forEach(function (list) {
       var items = state.data.todos.filter(function (t) { return t.listId === list.id; }).sort(function (a, b) {
         return todoRank(a) < todoRank(b) ? -1 : 1;
@@ -1093,9 +1091,9 @@
       html += '<section class="list-col"><div class="col-head"><div class="list-head"><h2>' + esc(list.name) + '</h2><span class="count-badge">' + listOpenCount(list) + '</span>';
       html += '<button type="button" class="icon-btn" data-action="list-menu" data-id="' + esc(list.id) + '" aria-label="List menu">...</button></div>';
       if (state.listMenuId === list.id) {
-        html += '<div class="menu-pop"><button type="button" class="btn" data-action="share-list" data-id="' + esc(list.id) + '">Share</button>';
+        html += '<div class="menu-pop"><button type="button" class="btn" data-action="send-notes" data-id="' + esc(list.id) + '">Send to Apple Notes</button>';
+        html += '<button type="button" class="btn" data-action="paste-notes" data-id="' + esc(list.id) + '">Paste from Apple Notes</button>';
         html += '<button type="button" class="btn" data-action="copy-list" data-id="' + esc(list.id) + '">Copy</button>';
-        html += '<button type="button" class="btn" data-action="import-notes">Paste</button>';
         html += '<button type="button" class="btn" data-action="clear-completed" data-id="' + esc(list.id) + '">Clear completed</button>';
         html += '<button type="button" class="btn" data-action="add-group" data-id="' + esc(list.id) + '">Add group</button>';
         if (state.data.lists.length > 1) html += '<button type="button" class="btn" data-action="confirm-delete-list" data-id="' + esc(list.id) + '">Delete list</button>';
@@ -1176,12 +1174,8 @@
     if (name === "home") return renderHome();
     if (name === "tasks" || name === "chores") return renderChores();
     if (name === "rewards") return renderRewards();
-    if (name === "meals") return renderMeals();
     if (name === "lists") return renderLists();
-    if (name === "recipes") return renderRecipes();
-    if (name === "photos") return renderPhotos();
     if (name === "settings") return renderSettingsPage();
-    if (name === "sleep") return "";
     return '<div class="main" id="main">' + renderCalendarView() + "</div>";
   }
 
@@ -1196,7 +1190,7 @@
 
   function renderFab() {
     var name = section();
-    if (name === "sleep" || name === "settings") return "";
+    if (name === "settings") return "";
     var html = "";
     if (state.fabOpen) {
       html += '<div class="fab-menu"><button type="button" class="btn" data-action="fab-event">Event</button>';
@@ -1237,6 +1231,8 @@
     if (state.sheet.type === "meal") return renderMealSheet();
     if (state.sheet.type === "photo") return renderPhotoSheet();
     if (state.sheet.type === "notes-import") return renderNotesImport();
+    if (state.sheet.type === "apple-notes") return renderAppleNotesSheet();
+    if (state.sheet.type === "apple-reminders") return renderAppleRemindersSheet();
     if (state.sheet.type === "group") return renderGroupSheet();
     if (state.sheet.type === "timer") return renderTimerSheet();
     if (state.sheet.type === "customize") return renderCustomizeSheet();
@@ -1507,13 +1503,58 @@
     return html;
   }
 
+  function importBaseUrl() {
+    return location.origin + location.pathname;
+  }
+
+  function notesTemplate() {
+    return importBaseUrl() + "#import-note?list=grocery&text=";
+  }
+
+  function remindersTemplate() {
+    return importBaseUrl() + "#import-reminders?assignee=&text=";
+  }
+
   function renderNotesImport() {
-    var html = sheetHead("Paste from Notes");
-    html += "<p>Apple Notes has no public API, so Home Board cannot read Notes by itself. Copy a note, paste it here, and each line becomes a list item.</p>";
+    return renderAppleNotesSheet();
+  }
+
+  function renderAppleNotesSheet() {
+    var listId = (state.sheet && state.sheet.listId) || prefs().activeListId;
+    var html = sheetHead("Apple Notes");
+    html += "<p>Safari cannot open Apple Notes directly, and Home Board cannot keep a live two-way sync. Use the iPad Share Sheet, paste a note, or run a Shortcut.</p>";
+    html += '<div class="field"><label class="lbl">List</label>' + selectHtml("", "notesList", listId, state.data.lists.map(function (l) { return { value: l.id, label: l.name }; }), "", 'id="notes-list"') + "</div>";
+    html += '<button type="button" class="btn white" data-action="send-notes">Send to Apple Notes</button>';
     html += '<form id="notes-form" data-action="save-notes-import">';
-    html += '<div class="field"><label class="lbl">List</label>' + selectHtml("", "listId", prefs().activeListId, state.data.lists.map(function (l) { return { value: l.id, label: l.name }; })) + "</div>";
-    html += '<div class="field"><label class="lbl">Note text</label><textarea name="text" maxlength="8000"></textarea></div>';
-    html += '<button class="btn white" type="submit">Add lines</button></form></div></div>';
+    html += '<div class="field"><label class="lbl">Paste from Apple Notes</label><textarea name="text" maxlength="8000" placeholder="- [ ] Milk"></textarea></div>';
+    html += '<input type="hidden" name="listId" value="' + esc(listId) + '">';
+    html += '<button class="btn white" type="submit">Add pasted items</button></form>';
+    html += "<h3>Set up iPad Shortcut</h3><ol class=\"steps\">";
+    html += '<li><span class="n">1</span>Open Shortcuts and create a shortcut named Send to Home Board.</li>';
+    html += '<li><span class="n">2</span>Add Ask for Input, then Open URLs with the template below and the note text after text=.</li>';
+    html += '<li><span class="n">3</span>Run the shortcut. Home Board imports the checklist and clears the address so a refresh does not add the items again.</li></ol>';
+    html += '<div class="field"><label class="lbl">Shortcut URL template</label><textarea id="notes-template" readonly>' + esc(notesTemplate()) + "</textarea></div>";
+    html += '<button type="button" class="btn" data-action="copy-notes-template">Copy URL template</button>';
+    html += "</div></div>";
+    return html;
+  }
+
+  function renderAppleRemindersSheet() {
+    var html = sheetHead("Apple Reminders");
+    html += "<p>Safari cannot open Apple Reminders directly. Automatic two-way sync would require a native iPad app. Home Board can share tasks, export a Reminders file, paste a list, or import from a Shortcut.</p>";
+    html += '<div class="field"><label class="lbl">Assign imported tasks to</label>' + selectHtml("", "reminderPerson", (state.sheet && state.sheet.personId) || "", personOptions("Up for Grabs"), "", 'id="reminder-person"') + "</div>";
+    html += '<button type="button" class="btn white" data-action="send-reminders">Send to Apple Reminders</button>';
+    html += '<button type="button" class="btn" data-action="export-vtodo">Export .ics (VTODO)</button>';
+    html += '<form id="reminders-form" data-action="save-reminders-import">';
+    html += '<div class="field"><label class="lbl">Paste from Apple Reminders</label><textarea name="text" maxlength="8000" placeholder="- [ ] Pack lunch"></textarea></div>';
+    html += '<button class="btn white" type="submit">Add pasted tasks</button></form>';
+    html += "<h3>Set up iPad Shortcut</h3><ol class=\"steps\">";
+    html += '<li><span class="n">1</span>Open Shortcuts and create a shortcut named Import Reminders.</li>';
+    html += '<li><span class="n">2</span>Add Find All Reminders, then Combine Text.</li>';
+    html += '<li><span class="n">3</span>Add Open URLs with the template below. Put a person name or Up for Grabs after assignee=, and the combined text after text=. Home Board imports the tasks and clears the address so a refresh does not add them again.</li></ol>';
+    html += '<div class="field"><label class="lbl">Shortcut URL template</label><textarea id="reminders-template" readonly>' + esc(remindersTemplate()) + "</textarea></div>";
+    html += '<button type="button" class="btn" data-action="copy-reminders-template">Copy URL template</button>';
+    html += "</div></div>";
     return html;
   }
 
@@ -1619,9 +1660,7 @@
     html += '<form id="settings-form" data-action="save-settings"><h3>Display</h3><div class="form-row">';
     html += '<div class="field half"><label class="lbl">Week starts</label>' + selectHtml("", "weekStart", draft.weekStart, [{ value: "0", label: "Sunday" }, { value: "1", label: "Monday" }]) + "</div>";
     html += '<div class="field half"><label class="lbl">Feed refresh</label>' + selectHtml("", "refreshMinutes", draft.refreshMinutes, [{ value: "15", label: "Every 15 minutes" }, { value: "30", label: "Every 30 minutes" }, { value: "60", label: "Every hour" }]) + "</div></div>";
-    html += '<div class="form-row"><div class="field half"><label class="lbl">Clock seconds</label>' + selectHtml("", "showSeconds", draft.showSeconds, [{ value: "yes", label: "Show seconds" }, { value: "no", label: "Hide seconds" }]) + "</div>";
-    html += '<div class="field half"><label class="lbl">Idle photo display</label>' + selectHtml("", "idlePhotos", draft.idlePhotos, [{ value: "no", label: "Off" }, { value: "yes", label: "On after idle" }]) + "</div></div>";
-    html += '<div class="field"><label class="lbl">Idle minutes</label>' + selectHtml("", "idleMinutes", draft.idleMinutes, [{ value: "2", label: "2 minutes" }, { value: "5", label: "5 minutes" }, { value: "10", label: "10 minutes" }]) + "</div>";
+    html += '<div class="form-row"><div class="field half"><label class="lbl">Clock seconds</label>' + selectHtml("", "showSeconds", draft.showSeconds, [{ value: "yes", label: "Show seconds" }, { value: "no", label: "Hide seconds" }]) + "</div></div>";
     html += '<h3>Optional proxy</h3><p>Leave this empty unless you run the proxy in tools/serve.py. If set, a blocked feed is requested again as this prefix plus the feed address. Example: http://192.168.1.20:8080/fetch?token=YOUR-TOKEN&amp;url=</p>';
     html += '<div class="field"><label class="lbl" for="proxy">Proxy prefix</label><input id="proxy" name="proxyPrefix" type="text" autocomplete="off" spellcheck="false" value="' + esc(draft.proxyPrefix || "") + '"></div>';
     html += "<h3>Google Calendar sign-in</h3><p>This is optional. A static page cannot keep a Google login. If you create an OAuth client ID, Home Board can copy events while the short-lived token lasts. The token is kept in memory only. Leave this empty to keep using the secret iCal address or an imported file.</p>";
@@ -1632,13 +1671,14 @@
     html += "<h3>Apple Calendar</h3><p>Home Board cannot open the Calendar app's private store. You can export this iPad's events as a file the Calendar app can import, or subscribe with a public or secret iCal link.</p>";
     html += '<button type="button" class="btn" data-action="export-ics">Export events for Calendar</button>';
     html += '<button type="button" class="btn" data-action="open-calendars">Manage calendar feeds</button>';
-    html += "<h3>Apple Notes</h3><p>Apple Notes has no public API. Home Board can share a list through the iPad share sheet, which can include Notes, or you can paste a note into a list. It cannot sync with Notes.</p>";
-    html += '<button type="button" class="btn" data-action="share-lists">Share lists</button>';
-    html += '<button type="button" class="btn" data-action="import-notes">Paste from Notes</button>';
+    html += "<h3>Apple Notes</h3><p>Apple Notes has no public API. Home Board can send a checklist through the iPad Share Sheet, paste a note, or import from a Shortcut. It cannot sync with Notes.</p>";
+    html += '<button type="button" class="btn" data-action="open-notes">Apple Notes</button>';
+    html += "<h3>Apple Reminders</h3><p>Apple Reminders has no public web API. Automatic two-way sync would require a native iPad app. Home Board can share tasks, export a VTODO file, paste reminders, or import from a Shortcut.</p>";
+    html += '<button type="button" class="btn" data-action="open-reminders">Apple Reminders</button>';
     html += "<h3>On the counter</h3><p>Add to Home Screen from Safari's share menu, then open that icon. Set Auto-Lock to Never if the iPad should stay awake. Wake Lock, when this browser has it, is only a hint and drops when you leave the page.</p>";
     html += '<button type="button" class="btn" data-action="wake">Keep display on</button>';
     if (state.wakeMessage) html += "<p>" + esc(state.wakeMessage) + "</p>";
-    html += "<h3>Backup</h3><p>The backup is a JSON file of this iPad's board. It includes calendar links, which work like passwords. Photos stay in a separate store and are not inside that JSON. Store the file privately. On an iPad, the download may open in a new tab; use the share sheet to save it.</p>";
+    html += "<h3>Backup</h3><p>The backup is a JSON file of this iPad's board. It includes calendar links, which work like passwords. Store the file privately. On an iPad, the download may open in a new tab; use the share sheet to save it.</p>";
     html += '<button type="button" class="btn" data-action="export-backup">Download backup</button>';
     html += '<label class="btn file-label">Restore backup<input id="backup-file" class="file-input" type="file" accept="application/json,.json"></label>';
     if (hasDemo()) html += '<h3>Sample</h3><button type="button" class="btn" data-action="confirm-clear-demo">Clear sample data</button>';
@@ -1676,15 +1716,12 @@
   }
 
   function renderIdle() {
-    if (!state.idleOn || !state.data.photos.length) return "";
-    var photo = state.data.photos[idleIndex % state.data.photos.length];
-    return '<div class="idle" data-action="wake-idle"><img data-photo="' + esc(photo.id) + '" alt=""><div class="hint">Tap to return to the board</div></div>';
+    return "";
   }
 
   function renderApp() {
-    if (section() === "sleep") return renderSleep() + renderSheet() + renderIdle();
     var body = '<div class="board" id="main">' + renderSection() + "</div>";
-    return renderNav() + '<div class="workspace">' + renderNotes() + renderHeader() + '<div class="stage">' + body + "</div>" + renderFab() + "</div>" + renderSheet() + renderIdle();
+    return renderNav() + '<div class="workspace">' + renderNotes() + renderHeader() + '<div class="stage">' + body + "</div>" + renderFab() + "</div>" + renderSheet();
   }
 
   function readForm(form) {
@@ -1859,14 +1896,15 @@
   function hashSection() {
     var v = String(location.hash || "").replace("#", "");
     if (v === "chores") return "tasks";
+    if (v === "meals" || v === "recipes" || v === "photos" || v === "sleep") return "home";
     if (Model.CAL_VIEWS[v]) return "calendar";
     return Model.SECTIONS[v] ? v : "";
   }
 
   function setSection(name) {
     if (name === "chores") name = "tasks";
+    if (name === "meals" || name === "recipes" || name === "photos" || name === "sleep") name = "home";
     if (!Model.SECTIONS[name]) name = "home";
-    if (name === "sleep" && prefs().section !== "sleep") prefs().sleepReturn = prefs().section || "home";
     prefs().section = name;
     state.fabOpen = false;
     state.listMenuId = "";
@@ -1884,11 +1922,11 @@
   }
 
   function step(dir) {
-    var view = section() === "meals" || section() === "home" || (section() === "tasks" && prefs().taskView === "week") ? "week" : prefs().view;
+    var view = section() === "home" || (section() === "tasks" && prefs().taskView === "week") ? "week" : prefs().view;
     var d = anchorDate();
     if (section() === "tasks" && prefs().taskView !== "week") view = "day";
     if (view === "month") setAnchor(addMonths(d, dir));
-    else if (view === "week" || view === "agenda" || section() === "meals" || section() === "home") setAnchor(addDays(d, 7 * dir));
+    else if (view === "week" || view === "agenda" || section() === "home") setAnchor(addDays(d, 7 * dir));
     else setAnchor(addDays(d, dir));
     paint();
   }
@@ -2157,30 +2195,187 @@
   }
 
   function listText(list) {
-    var lines = [list.name];
-    state.data.todos.filter(function (t) { return t.listId === list.id && !t.done; }).forEach(function (t) {
-      lines.push("- " + t.title);
+    var items = state.data.todos.filter(function (t) { return t.listId === list.id; }).map(function (t) {
+      return { title: t.title, done: !!t.done };
     });
-    return lines.join("\n");
+    return Model.formatChecklist(list.name, items);
+  }
+
+  function reminderText(personId) {
+    var person = personById(personId);
+    var title = person ? person.name + " tasks" : "Up for Grabs";
+    var today = ymd(state.now);
+    var items = state.data.chores.filter(function (c) {
+      return String(c.personId || "") === String(personId || "");
+    }).map(function (c) {
+      return { title: c.title, done: Model.choreDoneOn(c, today) };
+    });
+    return Model.formatChecklist(title, items);
+  }
+
+  function selectedNotesListId() {
+    var sel = document.getElementById("notes-list");
+    if (sel && sel.value) return sel.value;
+    if (state.sheet && state.sheet.listId) return state.sheet.listId;
+    return prefs().activeListId;
+  }
+
+  function selectedReminderPersonId() {
+    var sel = document.getElementById("reminder-person");
+    if (sel) return sel.value || "";
+    if (state.sheet && state.sheet.personId) return state.sheet.personId;
+    return "";
+  }
+
+  function importNoteItems(listKey, text) {
+    var list = Model.findList(state.data.lists, listKey);
+    var items = Model.parseChecklist(text);
+    var added = 0;
+    var skipped = 0;
+    if (!list) return { added: 0, skipped: 0, list: null };
+    items.forEach(function (item) {
+      var exists = state.data.todos.some(function (todo) {
+        return todo.listId === list.id && Model.sameTitle(todo.title, item.title);
+      });
+      if (exists) {
+        skipped += 1;
+        return;
+      }
+      state.data.todos.push({
+        id: uid("todo"),
+        listId: list.id,
+        title: item.title,
+        notes: "",
+        done: !!item.done,
+        personId: "",
+        due: "",
+        repeat: "",
+        groupId: "",
+        isDemo: false
+      });
+      added += 1;
+    });
+    prefs().activeListId = list.id;
+    return { added: added, skipped: skipped, list: list };
+  }
+
+  function importReminderItems(assignee, text) {
+    var personId = Model.findPersonId(state.data.people, assignee);
+    var items = Model.parseChecklist(text);
+    var added = 0;
+    var skipped = 0;
+    var today = ymd(state.now);
+    items.forEach(function (item) {
+      var exists = state.data.chores.some(function (chore) {
+        return String(chore.personId || "") === String(personId || "") && Model.sameTitle(chore.title, item.title);
+      });
+      var chore;
+      if (exists) {
+        skipped += 1;
+        return;
+      }
+      chore = {
+        id: uid("chore"),
+        title: item.title,
+        personId: personId,
+        stars: 1,
+        days: [0, 1, 2, 3, 4, 5, 6],
+        completions: {},
+        isDemo: false
+      };
+      if (item.done) chore.completions[today] = true;
+      state.data.chores.push(chore);
+      added += 1;
+    });
+    return { added: added, skipped: skipped, personId: personId };
+  }
+
+  function cleanImportUrl(sectionName) {
+    var next = location.pathname + "#" + sectionName;
+    if (window.history && history.replaceState) history.replaceState(null, "", next);
+    else location.hash = sectionName;
+  }
+
+  function handleImportRoute() {
+    var route = Model.parseImportRoute(location.hash, location.search);
+    var result;
+    if (!route) return false;
+    if (route.kind === "note") {
+      result = importNoteItems(route.list, route.text);
+      prefs().section = "lists";
+      cleanImportUrl("lists");
+      setFlash(result.added ? "Imported " + result.added + " item" + (result.added === 1 ? "" : "s") + " from the Shortcut." : (result.skipped ? "Those list items were already here." : "The Shortcut did not include any list items."));
+    } else {
+      result = importReminderItems(route.assignee, route.text);
+      prefs().section = "tasks";
+      cleanImportUrl("tasks");
+      setFlash(result.added ? "Imported " + result.added + " task" + (result.added === 1 ? "" : "s") + " from the Shortcut." : (result.skipped ? "Those tasks were already here." : "The Shortcut did not include any tasks."));
+    }
+    scheduleSave();
+    return true;
+  }
+
+  function copyPlain(text, okMessage) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        setFlash(okMessage || "Copied.");
+        paint();
+      }).catch(function () {
+        copyPlainFallback(text, okMessage);
+      });
+      return;
+    }
+    copyPlainFallback(text, okMessage);
+  }
+
+  function copyPlainFallback(text, okMessage) {
+    var area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "readonly");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.appendChild(area);
+    area.select();
+    try {
+      if (document.execCommand("copy")) setFlash(okMessage || "Copied.");
+      else setFlash("This browser cannot copy that text.");
+    } catch (err) {
+      setFlash("This browser cannot copy that text.");
+    }
+    document.body.removeChild(area);
+    paint();
+  }
+
+  function exportVtodo() {
+    var lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Home Board//EN", "CALSCALE:GREGORIAN"];
+    var today = ymd(state.now);
+    var stamp = new Date();
+    var dtstamp = stamp.getUTCFullYear() + pad(stamp.getUTCMonth() + 1) + pad(stamp.getUTCDate()) + "T" + pad(stamp.getUTCHours()) + pad(stamp.getUTCMinutes()) + pad(stamp.getUTCSeconds()) + "Z";
+    state.data.chores.forEach(function (chore) {
+      var person = personById(chore.personId);
+      lines.push("BEGIN:VTODO");
+      lines.push("UID:" + (chore.id || uid("chore")) + "@homeboard");
+      lines.push("DTSTAMP:" + dtstamp);
+      lines.push("SUMMARY:" + icsEscape(chore.title));
+      lines.push("STATUS:" + (Model.choreDoneOn(chore, today) ? "COMPLETED" : "NEEDS-ACTION"));
+      if (person) lines.push("DESCRIPTION:" + icsEscape("Assigned to " + person.name));
+      lines.push("END:VTODO");
+    });
+    lines.push("END:VCALENDAR");
+    downloadBlob(new Blob([lines.join("\r\n")], { type: "text/calendar" }), "home-board-tasks.ics");
+    setFlash("Tasks file ready. Open it to copy tasks into Reminders or Calendar. This does not keep the two in sync.");
+    paint();
   }
 
   function shareText(title, text) {
     if (navigator.share) {
-      navigator.share({ title: title, text: text }).catch(function () {});
-      return;
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () {
-        setFlash("Copied. Paste it into Notes if you want.");
-        paint();
-      }).catch(function () {
-        setFlash("This browser cannot open the share sheet.");
-        paint();
+      navigator.share({ title: title, text: text }).catch(function (err) {
+        if (err && err.name === "AbortError") return;
+        copyPlain(text, "Copied. Paste it where you want.");
       });
       return;
     }
-    setFlash("This browser cannot open the share sheet.");
-    paint();
+    copyPlain(text, "Copied. Paste it where you want.");
   }
 
   function downloadBlob(blob, name) {
@@ -2830,17 +3025,7 @@
   }
 
   function maybeIdle() {
-    var wait;
-    if (!prefs().idlePhotos || !state.data.photos.length || state.sheet) return;
-    wait = (prefs().idleMinutes || 5) * 60000;
-    if (!state.idleOn && Date.now() - state.lastActive > wait) {
-      state.idleOn = true;
-      idleIndex = 0;
-      paint();
-    } else if (state.idleOn) {
-      idleIndex += 1;
-      paint();
-    }
+    return;
   }
 
   function onAction(action, el) {
@@ -3051,7 +3236,22 @@
       if (recipe) shareText(recipe.title, recipe.title + "\n\n" + (recipe.ingredients || []).join("\n") + "\n\n" + (recipe.directions || ""));
       return;
     }
-    if (action === "import-notes") { state.sheet = { type: "notes-import" }; paint(); return; }
+    if (action === "import-notes" || action === "open-notes") { state.sheet = { type: "apple-notes", listId: prefs().activeListId }; paint(); return; }
+    if (action === "paste-notes") { state.listMenuId = ""; state.sheet = { type: "apple-notes", listId: id }; paint(); return; }
+    if (action === "send-notes") {
+      var sendList = listById(id || selectedNotesListId());
+      state.listMenuId = "";
+      if (sendList) shareText(sendList.name, listText(sendList));
+      return;
+    }
+    if (action === "open-reminders") { state.sheet = { type: "apple-reminders", personId: "" }; paint(); return; }
+    if (action === "send-reminders") {
+      shareText("Home Board tasks", reminderText(selectedReminderPersonId()));
+      return;
+    }
+    if (action === "export-vtodo") { exportVtodo(); return; }
+    if (action === "copy-notes-template") { copyPlain(notesTemplate(), "Shortcut URL copied."); return; }
+    if (action === "copy-reminders-template") { copyPlain(remindersTemplate(), "Shortcut URL copied."); return; }
     if (action === "refresh-cal") {
       var cal = calendarById(id);
       refreshCalendar(cal).then(function () { scheduleSave(); paint(); });
@@ -3163,17 +3363,18 @@
     }
     if (action === "save-notes-import") {
       var nf = readForm(form);
-      var lines = String(nf.text || "").split(/\n/);
-      var listId = nf.listId || prefs().activeListId;
-      var count = 0;
-      lines.forEach(function (line) {
-        var item = line.replace(/^\s*[-*]\s*/, "").replace(/^\s+|\s+$/g, "");
-        if (!item) return;
-        state.data.todos.push({ id: uid("todo"), listId: listId, title: item, notes: "", done: false, personId: "", due: "", repeat: "", groupId: "", isDemo: false });
-        count++;
-      });
+      var noteResult = importNoteItems(selectedNotesListId() || nf.listId, nf.text);
       state.sheet = null;
-      setFlash(count ? "Added " + count + " items from the pasted note." : "Nothing to add.");
+      setFlash(noteResult.added ? "Added " + noteResult.added + " items from the pasted note." : (noteResult.skipped ? "Those items were already on the list." : "Nothing to add."));
+      scheduleSave();
+      paint();
+      return;
+    }
+    if (action === "save-reminders-import") {
+      var rf = readForm(form);
+      var remResult = importReminderItems(selectedReminderPersonId(), rf.text);
+      state.sheet = null;
+      setFlash(remResult.added ? "Added " + remResult.added + " tasks from the pasted reminders." : (remResult.skipped ? "Those tasks were already here." : "Nothing to add."));
       scheduleSave();
       paint();
       return;
@@ -3336,7 +3537,10 @@
       var hashed = hashSection();
       var raw = String(location.hash || "").replace("#", "");
       if (raw === "chores") hashed = "tasks";
-      if (Model.CAL_VIEWS[raw]) {
+      if (raw === "meals" || raw === "recipes" || raw === "photos" || raw === "sleep") hashed = "home";
+      if (handleImportRoute()) {
+        /* URL import already chose Lists or Tasks and cleaned the hash. */
+      } else if (Model.CAL_VIEWS[raw]) {
         prefs().section = "calendar";
         prefs().view = raw;
       } else if (hashed) prefs().section = hashed;
@@ -3362,7 +3566,12 @@
     var v = hashSection();
     var raw = String(location.hash || "").replace("#", "");
     if (!state.data) return;
+    if (handleImportRoute()) {
+      paint();
+      return;
+    }
     if (raw === "chores") v = "tasks";
+    if (raw === "meals" || raw === "recipes" || raw === "photos" || raw === "sleep") v = "home";
     if (Model.CAL_VIEWS[raw]) {
       prefs().section = "calendar";
       prefs().view = raw;
@@ -3371,7 +3580,6 @@
       return;
     }
     if (!v || prefs().section === v) return;
-    if (v === "sleep" && prefs().section !== "sleep") prefs().sleepReturn = prefs().section || "home";
     prefs().section = v;
     if (v === "settings") state.settingsDraft = settingsDraftFromPrefs();
     scheduleSave();
